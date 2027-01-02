@@ -223,19 +223,19 @@ async fn split_planning_uses_the_coordinator_runtime_on_a_connector_thread() {
             Ok(Plan::from_splits(None, vec![]))
         }),
     );
-    std::thread::spawn(move || {
-        let mut cx = Context::from_waker(std::task::Waker::noop());
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        assert!(source.poll(&mut cx, 1).is_pending());
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        let Poll::Ready(Ok(batch)) = source.poll(&mut cx, 1) else {
-            panic!("expected the resumed plan to finish");
-        };
-        assert!(batch.no_more_splits());
-        assert!(tokio::runtime::Handle::try_current().is_err());
-    })
-    .join()
-    .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            assert!(source.poll(&mut cx, 1).is_pending());
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            let Poll::Ready(Ok(batch)) = source.poll(&mut cx, 1) else {
+                panic!("expected the resumed plan to finish");
+            };
+            assert!(batch.no_more_splits());
+            assert!(tokio::runtime::Handle::try_current().is_err());
+        });
+    });
 }
 
 #[tokio::test]
