@@ -285,7 +285,8 @@ fn nan_is_disfavored_in_both_directions_under_the_comparison_scope() {
                 Event::Enter(Kind::Comparison(0)),
                 Event::Drop(Kind::Comparison(0)),
                 Event::Drop(Kind::Sort),
-                Event::Check(1, false, false)
+                // The typed comparison reads both retained positions.
+                Event::Check(2, false, false)
             ]
         );
     }

@@ -517,7 +517,7 @@ fn number_keeps_its_declared_domain_without_widening_scalar_extrema() {
 }
 
 #[test]
-fn nested_map_is_rejected_by_the_selected_window_lifecycle() {
+fn nested_map_is_rejected_before_selecting_a_window_lifecycle() {
     let fields = vec![
         Field::new("key", DataType::Int32, false),
         Field::new("value", DataType::Int32, true),
@@ -546,30 +546,9 @@ fn nested_map_is_rejected_by_the_selected_window_lifecycle() {
         expected_result_type: None,
     };
     for name in ["min", "max"] {
-        let bound = catalog
-            .resolve_bound_user(name, FunctionKind::Aggregate, request, &Control)
-            .unwrap();
-        let installed = catalog
-            .pure_overload_declaration_observed(
-                &bound.function_id,
-                bound.kind,
-                &bound.selected.overload,
-                &Control,
-            )
-            .unwrap();
-        for distinct in [false, true] {
-            assert!(matches!(
-                installed.admit_selected_lifecycle_observed(
-                    &bound.selected,
-                    1,
-                    PureCallLifecycle::AggregateWindow {
-                        distinct,
-                        ordered: false
-                    },
-                    &Control
-                ),
-                Err(FunctionBindingError::UnavailableImplementation(_))
-            ));
-        }
+        assert!(matches!(
+            catalog.resolve_bound_user(name, FunctionKind::Aggregate, request, &Control),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
     }
 }

@@ -271,7 +271,7 @@ ORDER BY i;
 
 `min_by` 和 `max_by` 的 DISTINCT 作用于完整的值和键。两者都要能判断相等，只有键需要能排序。比较键为 NULL 时跳过该行。函数括号里的 ORDER BY 不能用来指定同分优先级。请在 OVER 中写明顺序。
 
-`bool_and`、`every`、`bool_or` 和单参数 `min`、`max` 也支持窗口 DISTINCT。它们忽略 NULL，空帧或全为 NULL 的帧返回 NULL。单参数极值窗口仍不支持 VARBINARY 和 UUID。`min(x, n)` 和 `max(x, n)` 的窗口写法不支持 DISTINCT。
+`bool_and`、`every`、`bool_or` 和单参数 `min`、`max` 也支持窗口 DISTINCT。它们忽略 NULL，空帧或全为 NULL 的帧返回 NULL。单参数极值窗口仍不支持 VARBINARY 和 UUID。`min(DISTINCT x, n)` 和 `max(DISTINCT x, n)` 在每个窗口帧内按参数对 `(x, n)` 去重。例如，对 1、1、2 取最小的两项，加 DISTINCT 得到 `[1, 2]`，否则得到 `[1, 1]`。
 
 ### 滚动取前几名
 

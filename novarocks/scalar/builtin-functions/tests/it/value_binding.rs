@@ -589,14 +589,21 @@ fn ordered_array_aggregate_has_no_merge_state_and_preserves_final_json() {
 
 #[test]
 fn value_domain_aggregate_states_preserve_complete_source_identity() {
-    for source in [
-        json(),
-        logical(DataType::LargeBinary, ValueLogicalType::Variant),
-        physical(DataType::List(json_item(false))),
+    for (source, orderable) in [
+        (json(), false),
+        (
+            logical(DataType::LargeBinary, ValueLogicalType::Variant),
+            false,
+        ),
+        (physical(DataType::List(json_item(false))), false),
+        (
+            logical(DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
+            true,
+        ),
     ] {
         let arguments = [value(source.clone())];
         for name in ["min", "max", "any_value"] {
-            if source.logical_type() == ValueLogicalType::Json && name != "any_value" {
+            if !orderable && name != "any_value" {
                 assert!(matches!(
                     builtin_engine_function_catalog().resolve_bound_user(
                         name,

@@ -11,7 +11,7 @@ padded	control	max_finite	min_finite	min_row	max_array
 -- query 3
 -- types	integer	integer	varchar	varchar	varchar	bigint
 longest	shortest	empty_value	second_value	third_value	unique_count
-4	1		FF	FF00	4
+4	1	""	FF	FF00	4
 
 -- query 4
 -- types	integer	integer	timestamp(7)	timestamp(7)	timestamp(7)	timestamp(7)	timestamp(7)
