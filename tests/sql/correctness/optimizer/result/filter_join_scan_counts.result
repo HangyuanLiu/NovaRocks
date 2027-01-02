@@ -1,0 +1,14 @@
+-- query 5
+-- types	bigint
+matches_found
+4
+
+-- query 6
+-- types	bigint
+matches_found
+1
+
+-- query 7
+-- types	bigint
+matches_found
+100

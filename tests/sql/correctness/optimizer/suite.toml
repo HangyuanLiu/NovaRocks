@@ -49,6 +49,9 @@ query_timeout_secs = 300
 [case_conditions.downstream_partition_reporting_dist]
 real_backends = 3
 
+[case_conditions.filter_join_scan_counts]
+real_backends = 3
+
 [case_conditions.join_distribution_policy_dist]
 real_backends = 3
 query_timeout_secs = 300
@@ -182,6 +185,9 @@ primary = "optimizer.distribution"
 
 [case_functions.downstream_partition_reporting_dist]
 primary = "optimizer.distribution"
+
+[case_functions.filter_join_scan_counts]
+primary = "optimizer.predicate"
 
 [case_functions.g3_broadcast_join_output_inherits_left_hash]
 primary = "optimizer.distribution"
