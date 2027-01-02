@@ -415,9 +415,11 @@ impl Lookup<'_> {
             .filter(|s| self.rules.public(schema, s) == name);
         let result = matches.next().ok_or_else(missing)?;
         if matches.next().is_some() {
-            return Err(Error::new(Kind::InvalidRequest, "Ambiguous MySQL identifier")
-                .with_public_failure_detail()
-                .map_message(|reason| format!("{reason}: {name}")));
+            return Err(
+                Error::new(Kind::InvalidRequest, "Ambiguous MySQL identifier")
+                    .with_public_failure_detail()
+                    .map_message(|reason| format!("{reason}: {name}")),
+            );
         }
         Ok(result.clone())
     }
@@ -576,8 +578,10 @@ impl Lookup<'_> {
             .collect::<anyhow::Result<Vec<_>>>()
             .map_err(|e| Error::new(Kind::CorruptData, e.to_string()))?;
         if columns.is_empty() {
-            return Err(Error::new(Kind::Unsupported, "Table has no supported columns")
-                .with_public_failure_detail());
+            return Err(
+                Error::new(Kind::Unsupported, "Table has no supported columns")
+                    .with_public_failure_detail(),
+            );
         }
         Ok(columns)
     }

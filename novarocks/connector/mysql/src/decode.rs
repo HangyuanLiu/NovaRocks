@@ -99,7 +99,9 @@ fn present<'a>(row: &'a Row, i: usize, c: &BoundColumn) -> Result<Option<&'a Val
         if c.mapping.read == Conversion::ZeroDateToNull {
             return Ok(None);
         }
-        return Err(public_conversion_error("MySQL zero date cannot be converted"));
+        return Err(public_conversion_error(
+            "MySQL zero date cannot be converted",
+        ));
     }
     Ok(Some(value))
 }

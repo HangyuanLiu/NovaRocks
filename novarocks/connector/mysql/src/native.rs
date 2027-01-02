@@ -105,9 +105,9 @@ pub(crate) fn check_header(
         // as a smaller BLOB in the derived table. Keep the original SQL type and
         // bound. The projected data must still fit it in the same character set.
         let bytes = u64::from(wire.column_length());
-        let compatible_width = original.bytes.is_some_and(|bound| {
-            bytes == bound || (original.kind == "text" && bytes < bound)
-        });
+        let compatible_width = original
+            .bytes
+            .is_some_and(|bound| bytes == bound || (original.kind == "text" && bytes < bound));
         if !compatible_width
             || original.collation.as_deref()
                 != Some(format!("mysql:{}", wire.character_set()).as_str())

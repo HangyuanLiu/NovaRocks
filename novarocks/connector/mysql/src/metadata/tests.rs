@@ -110,7 +110,10 @@ async fn metadata_refusals_publish_only_fixed_reasons() {
         Arc::from(["PrivateName".into(), "privatename".into()]),
         catalog.config.names_ttl,
     );
-    let ambiguous = lookup.resolve(Some("shop"), "privatename").await.unwrap_err();
+    let ambiguous = lookup
+        .resolve(Some("shop"), "privatename")
+        .await
+        .unwrap_err();
     assert_eq!(ambiguous.kind(), Kind::InvalidRequest);
     assert_eq!(
         ambiguous.public_failure_detail(),
