@@ -14,32 +14,24 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! ARRAY aggregate owns frozen shape, actual construction and whole-value facts.
+//! ARRAY aggregate owns its frozen shape and Arrow container construction.
 use arrow_schema::ArrowError;
 use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason,
     OuterFailureProjection, domain,
 };
 use novarocks_functions::KernelFailure;
-use std::{
-    fmt,
-    num::{NonZeroU16, TryFromIntError},
-};
+use std::{fmt, num::NonZeroU16};
 #[derive(Debug)]
 enum ArrayAggregateFailure {
     Contract(BoundedDetail),
     Constructor(ArrowError),
-    Narrow {
-        destination: &'static str,
-        source: TryFromIntError,
-    },
 }
 impl fmt::Display for ArrayAggregateFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Contract(detail) => detail.fmt(f),
             Self::Constructor(source) => source.fmt(f),
-            Self::Narrow { destination, .. } => write!(f, "{destination} overflow"),
         }
     }
 }
@@ -48,7 +40,6 @@ impl std::error::Error for ArrayAggregateFailure {
         match self {
             Self::Contract(_) => None,
             Self::Constructor(source) => Some(source),
-            Self::Narrow { source, .. } => Some(source),
         }
     }
 }
@@ -58,9 +49,6 @@ impl FailureProjection for ArrayAggregateFailure {
             Self::Contract(_) => (FailureClass::Invariant, 340),
             Self::Constructor(ArrowError::MemoryError(_)) => (FailureClass::Resource, 342),
             Self::Constructor(_) => (FailureClass::Invariant, 341),
-            Self::Narrow { .. } => {
-                return novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact();
-            }
         };
         FailureFact::new(
             class,
@@ -76,10 +64,4 @@ pub(super) fn contract(detail: impl fmt::Display) -> KernelFailure {
 }
 pub(super) fn constructor(source: ArrowError) -> KernelFailure {
     KernelFailure::from_domain(ArrayAggregateFailure::Constructor(source))
-}
-pub(super) fn narrow(destination: &'static str, source: TryFromIntError) -> KernelFailure {
-    KernelFailure::from_domain(ArrayAggregateFailure::Narrow {
-        destination,
-        source,
-    })
 }

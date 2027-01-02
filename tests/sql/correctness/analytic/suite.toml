@@ -142,6 +142,9 @@ explicit_only = false
 [case_conditions.trino_offset_window]
 explicit_only = false
 
+[case_conditions.window_aggregate_value_types]
+explicit_only = false
+
 [case_conditions.window_result_domain_handoff]
 explicit_only = false
 

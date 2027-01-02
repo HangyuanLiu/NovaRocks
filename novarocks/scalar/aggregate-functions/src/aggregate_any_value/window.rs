@@ -31,7 +31,12 @@ impl FrameFold for AnyValueKernel {
     ) -> Result<(), KernelFailure> {
         let (array, row) = logical[0];
         work.step()?;
-        state.update_from_array(array, row, &mut ScalarWork::new(Some(work)))
+        state.update_from_array(
+            array,
+            row,
+            self.source().value_type(),
+            &mut ScalarWork::new(Some(work)),
+        )
     }
     fn window_result(
         &self,
@@ -40,7 +45,7 @@ impl FrameFold for AnyValueKernel {
         _: &Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
-        self.values(std::iter::once(&*state), false, work)
+        self.values(std::iter::once(&*state), self.contract.final_type(), work)
     }
 
     type Frame = AnyValueState<HostAggregateAllocator>;
@@ -69,6 +74,6 @@ impl FrameFold for AnyValueKernel {
         _: &Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
-        self.values(states, false, work)
+        self.values(states, self.contract.final_type(), work)
     }
 }

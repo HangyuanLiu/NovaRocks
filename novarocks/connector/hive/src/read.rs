@@ -6,8 +6,10 @@ mod metadata;
 mod nested;
 pub(crate) mod pages;
 mod partition;
+mod predicate;
 mod scalar;
 mod splits;
+pub(crate) mod statistics;
 pub(crate) use splits::DirectoryCache;
 pub(crate) mod temporal;
 #[cfg(test)]
@@ -91,11 +93,14 @@ struct PathFilter {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     id: Id,
+    #[serde(skip)]
+    statistics: Option<Arc<statistics::Bound>>,
     metadata_kind: Option<MetadataTable>,
     #[serde(skip)]
     metadata: Option<Arc<metadata::Prepared>>,
     #[serde(skip)]
     path_filter: Option<PathFilter>,
+    file_domains: predicate::FileDomains,
     directory: Option<Directory>,
     recursive: bool,
     by_name: bool,
@@ -187,8 +192,10 @@ impl Table {
             return Ok(Self {
                 id: uuid::Uuid::now_v7().into_bytes(),
                 source: Some(source_name),
+                statistics: None,
                 metadata_kind: Some(kind),
                 metadata: Some(Arc::new(prepared)),
+                file_domains: Default::default(),
                 path_filter: None,
                 directory: None,
                 partitions: None,
@@ -255,8 +262,10 @@ impl Table {
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             source: Some(source_name),
+            statistics: Some(source.statistics.clone()),
             metadata_kind: None,
             metadata: None,
+            file_domains: Default::default(),
             path_filter: filter.map(|filter| PathFilter {
                 summary: filter.summary.clone(),
                 predicate: filter.split_predicate.clone(),
@@ -275,6 +284,7 @@ impl Table {
     fn project(&self, keys: &[Assignment<Key>], prune: bool) -> Result<Self, Error> {
         let mut out = self.clone();
         out.columns.clear();
+        out.file_domains = Default::default();
         if keys.len() == 1 && keys[0].column() == &Key(self.id, None) {
             return Ok(out);
         }
@@ -300,6 +310,9 @@ impl Table {
                 Vec::new()
             };
             out.columns.push(column);
+        }
+        if let Some(filter) = &self.path_filter {
+            out.file_domains = predicate::FileDomains::project(&out.columns, &filter.summary);
         }
         Ok(out)
     }
@@ -445,7 +458,15 @@ impl TypedConnectorReadRuntime for Runtime {
     type Table = Table;
     type Transaction = ();
     type Column = Key;
-    type Execution = ();
+    type Execution = pages::ParquetExecution;
+    fn freeze_read_execution(
+        &self,
+        session: &ConnectorSession,
+        _: &Table,
+    ) -> Result<Option<Self::Execution>, Error> {
+        let catalog = self.catalog.as_ref().ok_or_else(invalid)?;
+        catalog.parquet.freeze(session).map(Some)
+    }
     type Split = Split;
     fn binding(&self) -> &ConnectorReadBinding {
         &self.binding
@@ -513,6 +534,25 @@ impl TypedConnectorReadMetadata for Runtime {
     ) -> Result<Option<Table>, Error> {
         Err(unsupported())
     }
+    fn selection_statistics<'a>(
+        &'a self,
+        session: &'a ConnectorSession,
+        table: &'a Table,
+        columns: &'a [&'a Key],
+        request: &'a ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<novarocks_connector_types::SelectionStatistics, Error>> {
+        Box::pin(async move {
+            statistics::resolve(
+                self.catalog.as_deref().ok_or_else(invalid)?,
+                session,
+                table,
+                columns,
+                request,
+            )
+            .await
+        })
+    }
+
     fn discrete_predicates(
         &self,
         table: &Table,

@@ -14,8 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! The original recursive BY codec and winner transition, generic over host storage.
-//! BY state encoding owns its byte validity and fixed-width format facts.
+//! State byte validity and representation limits for retained values.
 use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason,
     OuterFailureProjection, RepresentationBoundary, RepresentationFacts, RepresentationLayout,
@@ -29,7 +28,6 @@ pub(super) enum ValueLength {
     Struct,
     Map,
     List,
-    DecimalText,
     Binary,
 }
 impl ValueLength {
@@ -39,13 +37,12 @@ impl ValueLength {
             Self::Struct => 69,
             Self::Map => 70,
             Self::List => 71,
-            Self::DecimalText => 72,
             Self::Binary => 73,
         }
     }
 }
 #[derive(Debug)]
-enum ByStateFailure {
+enum StateFailure {
     Malformed(BoundedDetail),
     Utf8(std::str::Utf8Error),
     Format {
@@ -54,19 +51,19 @@ enum ByStateFailure {
         source: std::num::TryFromIntError,
     },
 }
-impl fmt::Display for ByStateFailure {
+impl fmt::Display for StateFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Malformed(detail) => detail.fmt(f),
             Self::Utf8(source) => source.fmt(f),
             Self::Format { kind, required, .. } => write!(
                 f,
-                "max_by/min_by {kind:?} length {required} exceeds u32 state encoding"
+                "aggregate {kind:?} length {required} exceeds u32 state encoding"
             ),
         }
     }
 }
-impl Error for ByStateFailure {
+impl Error for StateFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Utf8(source) => Some(source),
@@ -75,7 +72,7 @@ impl Error for ByStateFailure {
         }
     }
 }
-impl FailureProjection for ByStateFailure {
+impl FailureProjection for StateFailure {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Malformed(_) | Self::Utf8(_) => {
@@ -98,44 +95,23 @@ impl FailureProjection for ByStateFailure {
         }
     }
 }
-impl OuterFailureProjection for ByStateFailure {}
-pub(super) fn malformed(detail: impl fmt::Display) -> KernelFailure {
-    KernelFailure::from_domain(ByStateFailure::Malformed(
-        BoundedDetail::truncating_display(detail),
-    ))
+impl OuterFailureProjection for StateFailure {}
+pub(crate) fn malformed(detail: impl fmt::Display) -> KernelFailure {
+    KernelFailure::from_domain(StateFailure::Malformed(BoundedDetail::truncating_display(
+        detail,
+    )))
 }
 pub(super) fn utf8(source: std::str::Utf8Error) -> KernelFailure {
-    KernelFailure::from_domain(ByStateFailure::Utf8(source))
+    KernelFailure::from_domain(StateFailure::Utf8(source))
 }
 pub(super) fn encoded_len(kind: ValueLength, required: usize) -> Result<u32, KernelFailure> {
     u32::try_from(required).map_err(|source| {
-        KernelFailure::from_domain(ByStateFailure::Format {
+        KernelFailure::from_domain(StateFailure::Format {
             kind,
             required,
             source,
         })
     })
-}
-#[derive(Debug)]
-struct DecimalParseFailure<E>(E);
-impl<E: Error> fmt::Display for DecimalParseFailure<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("max_by/min_by decimal256 decode failed")
-    }
-}
-impl<E: Error + 'static> Error for DecimalParseFailure<E> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.0)
-    }
-}
-impl<E> FailureProjection for DecimalParseFailure<E> {
-    fn failure_fact(&self) -> FailureFact {
-        novarocks_functions::DataFailureReason::InvalidEncoding.failure_fact()
-    }
-}
-impl<E: Error + Send + Sync + 'static> OuterFailureProjection for DecimalParseFailure<E> {}
-pub(super) fn decimal_parse<E: Error + Send + Sync + 'static>(source: E) -> KernelFailure {
-    KernelFailure::from_domain(DecimalParseFailure(source))
 }
 #[cfg(test)]
 mod tests {
@@ -147,7 +123,6 @@ mod tests {
             ValueLength::Struct,
             ValueLength::Map,
             ValueLength::List,
-            ValueLength::DecimalText,
             ValueLength::Binary,
         ] {
             let Ok(limit) = usize::try_from(u32::MAX) else {

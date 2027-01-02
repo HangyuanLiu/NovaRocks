@@ -21,7 +21,7 @@ use super::*;
 use crate::aggregate_n::final_values;
 use crate::aggregate_window_adapter::tracked::{FrameFold, WindowChannel};
 use novarocks_functions::aggregate_scalar::{
-    ScalarWork, build_scalar_array, build_scalar_array_with_largeint_observation,
+    ScalarWork, build_scalar_array_with_largeint_observation, build_typed_scalar_array,
 };
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 
@@ -44,9 +44,9 @@ impl NKernel {
         (limits, limit_row): (&ArrayRef, usize),
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        let keep_smallest = match self {
-            Self::Physical(kernel) => kernel.keep_smallest,
-            Self::LargeInt(kernel) => kernel.keep_smallest,
+        let order = match self {
+            Self::Physical(kernel) => &kernel.order,
+            Self::LargeInt(kernel) => &kernel.order,
         };
         work.step()?;
         state.update_from_arrays(
@@ -54,7 +54,7 @@ impl NKernel {
             value_row,
             limits,
             limit_row,
-            keep_smallest,
+            order,
             &mut ScalarWork::new(Some(work)),
         )
     }
@@ -109,12 +109,20 @@ impl FrameFold for NKernel {
     ) -> Result<ArrayRef, KernelFailure> {
         let mut work = ScalarWork::new(Some(work));
         let values = final_values(states.map(Ok), &mut work)?;
-        let output = self.contract().final_type().data_type();
+        let output = self.contract().final_type();
         match self {
-            Self::Physical(_) => build_scalar_array(output, values, &mut work),
-            Self::LargeInt(_) => {
-                build_scalar_array_with_largeint_observation(output, values, &mut work)
-            }
+            Self::Physical(_) => build_typed_scalar_array(
+                output.data_type(),
+                Some(output.value_type()),
+                values,
+                &mut work,
+            ),
+            Self::LargeInt(_) => build_scalar_array_with_largeint_observation(
+                output.data_type(),
+                Some(output.value_type()),
+                values,
+                &mut work,
+            ),
         }
     }
 }

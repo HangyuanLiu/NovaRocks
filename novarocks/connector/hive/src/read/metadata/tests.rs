@@ -61,8 +61,10 @@ impl ConnectorReservationBackend for Reservation {
 fn worker(kind: MetadataTable, columns: Vec<FieldRead>) -> Table {
     Table {
         id: [3; 16],
+        statistics: None,
         metadata_kind: Some(kind),
         metadata: None,
+        file_domains: Default::default(),
         path_filter: None,
         directory: None,
         recursive: false,

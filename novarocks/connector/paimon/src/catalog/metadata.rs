@@ -27,7 +27,7 @@ use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadExecutionSchema, ConnectorReadReferenceFacts,
     ConnectorReadSelector, ConnectorTableDefinitionFacts, ConnectorTableHandle,
     ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTablePlanningFacts,
-    PureConnectorCompileError as Compile,
+    LocalConnectorBindingKey, PureConnectorCompileError as Compile,
 };
 use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
@@ -221,6 +221,11 @@ impl ConnectorMetadata for Catalog {
             ));
         }
         Ok(routes)
+    }
+    fn connector_metadata_cpu_author(
+        &self,
+    ) -> Option<(LocalConnectorBindingKey, std::any::TypeId)> {
+        Some((self.key.clone(), std::any::TypeId::of::<Self>()))
     }
     fn catalog_name(&self) -> &CatalogName {
         &self.key.catalog_name

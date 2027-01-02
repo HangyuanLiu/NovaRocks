@@ -331,7 +331,7 @@ fn distinct_count_binds_only_through_its_internal_identity() {
     ));
 }
 
-fn map_of(value: &FunctionValueType) -> FunctionValueType {
+pub(super) fn map_of(value: &FunctionValueType) -> FunctionValueType {
     map_with(&FunctionValueType::new(DataType::Int32, false), value)
 }
 
@@ -616,4 +616,58 @@ fn aggregate_replay_rejects_nominal_and_nested_nullability_drift() {
             .validate_selected(&selected, request, control)
             .is_err()
     );
+}
+
+#[test]
+fn extrema_require_orderable_keys_and_allow_unordered_payloads() {
+    let catalog = builtin_engine_function_catalog();
+    let bind = |name: &str, args: &[FunctionArgument]| {
+        catalog.resolve_bound_trusted(
+            name,
+            FunctionKind::Aggregate,
+            FunctionBindingRequest {
+                arguments: args,
+                logical_argument_count: args.len(),
+                expected_result_type: None,
+            },
+            binding_test_control(),
+        )
+    };
+    let int = FunctionValueType::new(DataType::Int64, false);
+    let n = value(int.clone());
+    let map = map_of(&int);
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let row = declared_struct(vec![("doc".into(), json.clone())], true).unwrap();
+    let array = declared_list(&map, true).unwrap();
+    bind("map_agg", &[value(map.clone()), n.clone()]).unwrap();
+    for ty in [map, json, row, array, color] {
+        let arg = value(ty);
+        for name in ["max", "min"] {
+            assert!(matches!(
+                bind(name, std::slice::from_ref(&arg)),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+        }
+        for name in ["max", "min", "max_n", "min_n"] {
+            assert!(matches!(
+                bind(name, &[arg.clone(), n.clone()]),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+        }
+        for name in ["max_by", "min_by"] {
+            assert!(matches!(
+                bind(name, &[n.clone(), arg.clone()]),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+            bind(name, &[arg.clone(), n.clone()]).unwrap();
+        }
+    }
 }

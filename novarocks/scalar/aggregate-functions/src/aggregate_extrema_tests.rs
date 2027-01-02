@@ -1161,7 +1161,7 @@ fn aggregate_extrema_uuid_and_varbinary_keep_unsigned_order_across_all_phases() 
 }
 
 #[test]
-fn aggregate_extrema_uuid_and_varbinary_do_not_expand_window_or_top_n() {
+fn aggregate_extrema_uuid_and_varbinary_support_top_n_independently_of_scalar_windows() {
     let control = CompileControl::default();
     for source in [
         FunctionValueType::try_with_logical_type(
@@ -1223,17 +1223,15 @@ fn aggregate_extrema_uuid_and_varbinary_do_not_expand_window_or_top_n() {
             input.selected = &selected;
             input.request = request;
             input.argument_uses = novarocks_functions::CallArgumentUses::SelectedChannels(&uses);
-            assert!(matches!(
-                fixture.catalog.prepare_fresh(
+            fixture
+                .catalog
+                .prepare_fresh(
                     input,
                     selected.clone(),
                     fixture.options(AggregateKernelPhase::Single),
                     &control,
-                ),
-                Err(FunctionSpecializationFailure::Kernel(
-                    KernelFailure::InvalidProgram(_)
-                ))
-            ));
+                )
+                .unwrap();
         }
     }
 }
@@ -1572,22 +1570,35 @@ fn aggregate_extrema_complete_source_binding_stale_domains_and_metadata_refuse()
             )),
             false,
         );
-        for ty in [
-            FunctionValueType::new(DataType::FixedSizeBinary(16), true),
-            FunctionValueType::new(
+        let raw = FunctionValueType::new(DataType::FixedSizeBinary(16), true);
+        let fixture = Fixture::new(name, raw, DecimalOverflowPolicy::ReportError);
+        assert!(matches!(
+            fixture.prepare(AggregateKernelPhase::Single, &CompileControl::default()),
+            Err(FunctionSpecializationFailure::Kernel(
+                KernelFailure::InvalidProgram(_)
+            ))
+        ));
+        let fixture = Fixture::new(name, ty(true), DecimalOverflowPolicy::OutputNull);
+        let args = [FunctionArgument::Value {
+            value_type: FunctionValueType::new(
                 DataType::List(Arc::new(Field::new("item", map, true))),
                 true,
             ),
-        ] {
-            let fixture = Fixture::new(name, ty, DecimalOverflowPolicy::ReportError);
-            assert!(matches!(
-                fixture.prepare(AggregateKernelPhase::Single, &CompileControl::default()),
-                Err(FunctionSpecializationFailure::Kernel(
-                    KernelFailure::InvalidProgram(_)
-                ))
-            ));
-        }
-        let fixture = Fixture::new(name, ty(true), DecimalOverflowPolicy::OutputNull);
+            constant: None,
+        }];
+        assert!(matches!(
+            fixture.catalog.metadata().resolve_bound_user(
+                name,
+                FunctionKind::Aggregate,
+                FunctionBindingRequest {
+                    arguments: &args,
+                    logical_argument_count: 1,
+                    expected_result_type: None,
+                },
+                &CompileControl::default(),
+            ),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
         let mut options = fixture.options(AggregateKernelPhase::Final);
         if let PureCallPreparation::Aggregate { options, .. } = &mut options {
             options.state_input_type = Some(FunctionValueType::new(DataType::Int32, true));

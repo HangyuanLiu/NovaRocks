@@ -603,7 +603,7 @@ fn payload(tag: u8, body: &[u8]) -> ArrayRef {
 }
 
 #[test]
-fn all_original_merge_tags_survive_intermediate_and_incompatible_final_is_late_contract() {
+fn largeint_merge_rejects_other_value_kinds_before_publication() {
     let cases = [
         (1, vec![1]),
         (2, 7_i64.to_le_bytes().to_vec()),
@@ -612,7 +612,7 @@ fn all_original_merge_tags_survive_intermediate_and_incompatible_final_is_late_c
         (5, 2_i32.to_le_bytes().to_vec()),
         (6, 3_i64.to_le_bytes().to_vec()),
         (7, (-9_i128).to_le_bytes().to_vec()),
-        (11, [2_u32.to_le_bytes().as_slice(), b"-8"].concat()),
+        (11, [0; 32].to_vec()),
     ];
     for (tag, body) in cases {
         let host = Arc::new(Host::default());
@@ -622,7 +622,15 @@ fn all_original_merge_tags_survive_intermediate_and_incompatible_final_is_late_c
             let final_kernel = phase(call, AggregateKernelPhase::Final, true);
             let input = payload(tag, &body);
             let mut middle = state(&intermediate, &host);
-            merge(&intermediate, &mut middle, &input, &host).unwrap();
+            let result = merge(&intermediate, &mut middle, &input, &host);
+            if tag != 7 {
+                assert!(result.is_err());
+                assert!(middle.failed.get());
+                drop(middle);
+                clean(&host);
+                continue;
+            }
+            result.unwrap();
             let output = emit(&intermediate, &middle, &host).unwrap();
             assert_eq!(
                 output
@@ -638,28 +646,10 @@ fn all_original_merge_tags_survive_intermediate_and_incompatible_final_is_late_c
             );
             let mut target = state(&final_kernel, &host);
             merge(&final_kernel, &mut target, &output, &host).unwrap();
-            if tag == 7 {
-                assert_eq!(
-                    read_list(&emit(&final_kernel, &target, &host).unwrap()),
-                    vec![-9]
-                );
-            } else {
-                let attempts_before = host.ledger.lock().unwrap().attempts;
-                let error = emit(&final_kernel, &target, &host).unwrap_err();
-                let EvaluationFailure::Kernel(cause) = error else {
-                    panic!("incompatible frozen output is an outer contract failure")
-                };
-                use novarocks_failure_types::{FailureClass, FailureProjection};
-                assert_eq!(cause.failure_fact().class(), FailureClass::Invariant);
-                assert_eq!(cause.failure_fact().reason().code(), 315);
-                assert_eq!(
-                    cause.to_string(),
-                    "scalar output type mismatch for LargeInt"
-                );
-                assert!(target.failed.get());
-                // The original conversion runs only after whole-emission admission.
-                assert!(host.ledger.lock().unwrap().attempts >= attempts_before + 2);
-            }
+            assert_eq!(
+                read_list(&emit(&final_kernel, &target, &host).unwrap()),
+                vec![-9]
+            );
         }
         clean(&host);
     }

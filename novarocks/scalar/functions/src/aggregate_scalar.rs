@@ -179,6 +179,10 @@ pub struct RetainedOrder {
 }
 
 impl RetainedOrder {
+    pub fn declaration(&self) -> &ValueTypeRef {
+        &self.declaration
+    }
+
     /// Aggregate arguments arrive in the installed plain layout. The
     /// retained reader only needs the key's value, never an output builder
     /// for that layout.
@@ -269,11 +273,21 @@ impl RetainedOrder {
         right: &Option<TrackedAggScalarValue<A>>,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<std::cmp::Ordering, KernelFailure> {
+        self.compare_refs(left.as_ref(), right.as_ref(), work)
+    }
+
+    /// Borrow values from either optional winners or a dense top-N buffer.
+    pub fn compare_refs<A: ScalarStateAllocator>(
+        &self,
+        left: Option<&TrackedAggScalarValue<A>>,
+        right: Option<&TrackedAggScalarValue<A>>,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<std::cmp::Ordering, KernelFailure> {
         use novarocks_value_arrays::{ValueFailure, hash_eq::RetainedKeyValue};
         novarocks_value_arrays::ordered::compare_retained(
             &self.declaration,
-            left.as_ref().map(|v| v as &dyn RetainedKeyValue),
-            right.as_ref().map(|v| v as &dyn RetainedKeyValue),
+            left.map(|v| v as &dyn RetainedKeyValue),
+            right.map(|v| v as &dyn RetainedKeyValue),
             self.order,
             &mut |units| work.advance(units),
         )
@@ -865,6 +879,7 @@ pub fn build_typed_scalar_array(
 /// Evaluation control is required; this interface grants no output memory.
 pub fn build_scalar_array_with_largeint_observation(
     output_type: &DataType,
+    declaration: Option<&ValueTypeRef>,
     values: Vec<Option<AggScalarValue>>,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, KernelFailure> {
@@ -878,7 +893,7 @@ pub fn build_scalar_array_with_largeint_observation(
         values.iter().map(Option::as_ref),
         work,
         true,
-        None,
+        declaration,
     )
 }
 
@@ -1568,18 +1583,6 @@ impl ExtremaDirection {
         left.partial_cmp(&right)
             .unwrap_or_else(|| self.compare_unordered(left.is_nan(), right.is_nan()))
     }
-
-    pub fn compare_tracked<A: ScalarStateAllocator>(
-        self,
-        left: &TrackedAggScalarValue<A>,
-        right: &TrackedAggScalarValue<A>,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<std::cmp::Ordering, KernelFailure> {
-        strict_scalar_ordering(
-            compare_tracked_values(left, right, Some(self), work)?,
-            "tracked extrema comparison type mismatch",
-        )
-    }
 }
 
 /// Partial comparison is a value result, never a failed control observation.
@@ -1589,16 +1592,6 @@ pub enum ScalarOrdering {
     Ordered(std::cmp::Ordering),
     UnorderedFloat,
     MismatchedKinds,
-}
-pub fn compare_tracked_scalar_values<A: ScalarStateAllocator>(
-    left: &TrackedAggScalarValue<A>,
-    right: &TrackedAggScalarValue<A>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<std::cmp::Ordering, KernelFailure> {
-    strict_scalar_ordering(
-        compare_tracked_scalar_values_partial(left, right, work)?,
-        "tracked scalar comparison type mismatch",
-    )
 }
 pub(crate) fn strict_scalar_ordering(
     ordering: ScalarOrdering,
@@ -1610,126 +1603,6 @@ pub(crate) fn strict_scalar_ordering(
         ScalarOrdering::MismatchedKinds => {
             Err(source_failure::contract(ContractKind::Comparison, mismatch))
         }
-    }
-}
-
-pub fn compare_tracked_scalar_values_partial<A: ScalarStateAllocator>(
-    left: &TrackedAggScalarValue<A>,
-    right: &TrackedAggScalarValue<A>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<ScalarOrdering, KernelFailure> {
-    compare_tracked_values(left, right, None, work)
-}
-
-fn compare_tracked_values<A: ScalarStateAllocator>(
-    left: &TrackedAggScalarValue<A>,
-    right: &TrackedAggScalarValue<A>,
-    direction: Option<ExtremaDirection>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<ScalarOrdering, KernelFailure> {
-    work.step()?;
-    match (left, right) {
-        (TrackedAggScalarValue::Bool(left), TrackedAggScalarValue::Bool(right)) => {
-            Ok(ScalarOrdering::Ordered(left.cmp(right)))
-        }
-        (TrackedAggScalarValue::Int64(left), TrackedAggScalarValue::Int64(right)) => {
-            Ok(ScalarOrdering::Ordered(left.cmp(right)))
-        }
-        (TrackedAggScalarValue::Float64(left), TrackedAggScalarValue::Float64(right)) => {
-            Ok(match direction {
-                Some(direction) => ScalarOrdering::Ordered(direction.compare_float(*left, *right)),
-                None => left
-                    .partial_cmp(right)
-                    .map(ScalarOrdering::Ordered)
-                    .unwrap_or(ScalarOrdering::UnorderedFloat),
-            })
-        }
-        (TrackedAggScalarValue::Utf8(left), TrackedAggScalarValue::Utf8(right))
-        | (TrackedAggScalarValue::Binary(left), TrackedAggScalarValue::Binary(right)) => {
-            for _ in left.iter().zip(right) {
-                work.step()?;
-            }
-            work.flush()?;
-            let ordering = left.as_slice().cmp(right.as_slice());
-            work.flush()?;
-            Ok(ScalarOrdering::Ordered(ordering))
-        }
-        (TrackedAggScalarValue::Date32(left), TrackedAggScalarValue::Date32(right)) => {
-            Ok(ScalarOrdering::Ordered(left.cmp(right)))
-        }
-        (TrackedAggScalarValue::Timestamp(left), TrackedAggScalarValue::Timestamp(right)) => {
-            Ok(ScalarOrdering::Ordered(left.cmp(right)))
-        }
-        (TrackedAggScalarValue::Temporal(lt, left), TrackedAggScalarValue::Temporal(rt, right))
-            if lt == rt =>
-        {
-            use crate::aggregate_scalar_fingerprint::temporal_key;
-            Ok(ScalarOrdering::Ordered(
-                temporal_key(*lt, *left)?.cmp(&temporal_key(*rt, *right)?),
-            ))
-        }
-        (TrackedAggScalarValue::Decimal128(left), TrackedAggScalarValue::Decimal128(right)) => {
-            Ok(ScalarOrdering::Ordered(left.cmp(right)))
-        }
-        (TrackedAggScalarValue::Decimal256(left), TrackedAggScalarValue::Decimal256(right)) => {
-            Ok(ScalarOrdering::Ordered(left.cmp(right)))
-        }
-        (TrackedAggScalarValue::Struct(left), TrackedAggScalarValue::Struct(right))
-        | (TrackedAggScalarValue::List(left), TrackedAggScalarValue::List(right)) => {
-            compare_tracked_optional_slices(left, right, direction, work)
-        }
-        (TrackedAggScalarValue::Map(left), TrackedAggScalarValue::Map(right))
-            if direction.is_none() =>
-        {
-            for ((left_key, left_value), (right_key, right_value)) in left.iter().zip(right) {
-                work.step()?;
-                let ordering = compare_tracked_optional_values(left_key, right_key, None, work)?;
-                if !matches!(ordering, ScalarOrdering::Ordered(std::cmp::Ordering::Equal)) {
-                    return Ok(ordering);
-                }
-                let ordering =
-                    compare_tracked_optional_values(left_value, right_value, None, work)?;
-                if !matches!(ordering, ScalarOrdering::Ordered(std::cmp::Ordering::Equal)) {
-                    return Ok(ordering);
-                }
-            }
-            Ok(ScalarOrdering::Ordered(left.len().cmp(&right.len())))
-        }
-        _ => Ok(ScalarOrdering::MismatchedKinds),
-    }
-}
-
-fn compare_tracked_optional_slices<A: ScalarStateAllocator>(
-    left: &[Option<TrackedAggScalarValue<A>>],
-    right: &[Option<TrackedAggScalarValue<A>>],
-    direction: Option<ExtremaDirection>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<ScalarOrdering, KernelFailure> {
-    work.step()?;
-    for (left, right) in left.iter().zip(right) {
-        work.step()?;
-        let ordering = compare_tracked_optional_values(left, right, direction, work)?;
-        if !matches!(ordering, ScalarOrdering::Ordered(std::cmp::Ordering::Equal)) {
-            return Ok(ordering);
-        }
-    }
-    Ok(ScalarOrdering::Ordered(left.len().cmp(&right.len())))
-}
-
-fn compare_tracked_optional_values<A: ScalarStateAllocator>(
-    left: &Option<TrackedAggScalarValue<A>>,
-    right: &Option<TrackedAggScalarValue<A>>,
-    direction: Option<ExtremaDirection>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<ScalarOrdering, KernelFailure> {
-    work.step()?;
-    match (left, right) {
-        (None, None) => Ok(ScalarOrdering::Ordered(std::cmp::Ordering::Equal)),
-        (Some(left), Some(right)) => compare_tracked_values(left, right, direction, work),
-        _ => Ok(ScalarOrdering::Ordered(match direction {
-            Some(direction) => direction.compare_unordered(left.is_none(), right.is_none()),
-            None => left.is_some().cmp(&right.is_some()),
-        })),
     }
 }
 

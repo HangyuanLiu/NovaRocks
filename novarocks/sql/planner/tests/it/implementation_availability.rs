@@ -574,6 +574,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY v) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER (ORDER BY k) FROM t",
+        "SELECT min(DISTINCT k, 2) OVER (ORDER BY k) FROM t",
         "SELECT min(k, 2) OVER (ORDER BY k), max(x, k) OVER (ORDER BY k) FROM t",
         "SELECT any_value(v) OVER (ORDER BY k), arbitrary(v) OVER (ORDER BY k) FROM t",
         "SELECT arbitrary(DISTINCT JSON '1') OVER (ORDER BY k) FROM t",
@@ -588,6 +589,10 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         ("bool_or(DISTINCT b)", vec![DataType::Boolean]),
         ("min(DISTINCT k ORDER BY x)", vec![DataType::Int64]),
         ("max(DISTINCT x)", vec![DataType::Float64]),
+        (
+            "max(DISTINCT x, k)",
+            vec![DataType::Float64, DataType::Int64],
+        ),
         (
             "min_by(DISTINCT x, k)",
             vec![DataType::Float64, DataType::Int64],
@@ -765,11 +770,6 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "SELECT map_agg(k, v) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::UnavailableImplementation,
             "map_agg",
-        ),
-        (
-            "SELECT min(DISTINCT k, 2) OVER (ORDER BY k) FROM t",
-            AnalyzeErrorKind::UnavailableImplementation,
-            "min",
         ),
         (
             "SELECT arbitrary(v ORDER BY k) OVER () FROM t",

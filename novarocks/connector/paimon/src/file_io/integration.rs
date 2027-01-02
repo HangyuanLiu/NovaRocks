@@ -47,7 +47,7 @@ fn installation_with_catalog(
         Arc::new(ObjectStoreProviderPool::new(Default::default()).unwrap()),
         FsAccessResolver::new(),
         Arc::new(TokioFileIoRuntime::new(local.clone())),
-        Arc::new(TokioRefreshExecutor::new(local)),
+        Arc::new(TokioRefreshExecutor::new(local.clone())),
         spawner.clone(),
     );
     let one = std::num::NonZeroUsize::MIN;
@@ -70,7 +70,7 @@ fn installation_with_catalog(
         CatalogName::parse("lake").unwrap(),
         CatalogVersion::from_bytes([1; 32]),
     );
-    Arc::new(Installation::new(&handle, Arc::new(storage), resources, ranges).unwrap())
+    Arc::new(Installation::new(&handle, Arc::new(storage), resources, local, ranges).unwrap())
 }
 
 fn request(bytes: &ConnectorIoBytes) -> ConnectorRequestContext {

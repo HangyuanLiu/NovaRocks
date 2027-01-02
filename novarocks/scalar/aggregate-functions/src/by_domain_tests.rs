@@ -91,12 +91,12 @@ fn color_is_an_equality_key_and_payload_but_cannot_order_extrema() {
 }
 
 #[test]
-fn c02_p1_preparation_by_domains_follow_the_same_registered_owner_use_point() {
+fn by_aggregate_and_window_prepare_the_same_typed_arguments() {
     for name in ["max_by", "min_by"] {
         for frozen in [false, true] {
             for window_first in [false, true] {
                 let catalog = crate::catalogue::build_builtin_engine_function_catalog().unwrap();
-                let arguments = [DataType::LargeUtf8, DataType::Utf8].map(|data_type| {
+                let arguments = [DataType::BinaryView, DataType::Utf8].map(|data_type| {
                     FunctionArgument::Value {
                         value_type: FunctionValueType::new(data_type, true),
                         constant: None,
@@ -190,18 +190,12 @@ fn c02_p1_preparation_by_domains_follow_the_same_registered_owner_use_point() {
                         );
                         assert_eq!(prepared.contract().call().selected(), selected.as_ref());
                     } else {
-                        let expected = format!(
-                            "{} has no installed max_by/min_by input profile for {}",
-                            bound.function_id.as_str(),
-                            "[Value(FunctionValueType { data_type: LargeUtf8, nullable: true, logical_type: Physical }), Value(FunctionValueType { data_type: Utf8, nullable: true, logical_type: Physical })]"
-                        );
-                        assert!(
-                            matches!(&result, Err(FunctionSpecializationFailure::Kernel(KernelFailure::InvalidProgram(actual))) if actual.message() == expected),
-                            "name={name}, frozen={frozen}, window_first={window_first}, selected={:?}, expected={expected:?}, error={:?}, success={}",
-                            selected.argument_types,
-                            result.as_ref().err(),
-                            result.is_ok(),
-                        );
+                        let result = result.unwrap();
+                        let PreparedPureKernel::Aggregate(prepared) = result.prepared() else {
+                            panic!("aggregate handle");
+                        };
+                        assert_eq!(prepared.contract().phase(), AggregateKernelPhase::Single);
+                        assert_eq!(prepared.contract().call().selected(), selected.as_ref());
                     }
                 }
             }

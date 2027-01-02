@@ -18,9 +18,7 @@
 use super::aggregate_n_core::NState as CoreNState;
 use super::aggregate_n_largeint_emission::{NEmissionAccess, emit_n};
 use super::aggregate_n_largeint_operation::{NDataDomain, call_unit};
-use super::aggregate_n_largeint_resources::{
-    BoundNCodecResources, BoundNSortResources, add, operation_prefix_bytes,
-};
+use super::aggregate_n_largeint_resources::{BoundNSortResources, add, operation_prefix_bytes};
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
@@ -152,7 +150,8 @@ impl NLargeIntMerge<'_> {
 #[derive(Debug)]
 pub(super) struct NLargeIntKernel {
     pub(super) contract: Arc<AggregateCallContract>,
-    pub(super) keep_smallest: bool,
+    keep_smallest: bool,
+    pub(super) order: novarocks_functions::aggregate_scalar::RetainedOrder,
 }
 impl NLargeIntKernel {
     pub(super) fn try_new(
@@ -166,6 +165,7 @@ impl NLargeIntKernel {
         validate_contract(&contract, keep_smallest, key, &mut work)?;
         work.finish().map_err(compile_failure)?;
         Ok(Self {
+            order: crate::aggregate_n::top_order(&contract, keep_smallest),
             contract,
             keep_smallest,
         })
@@ -473,7 +473,7 @@ impl PreparedAggregateKernel for NLargeIntKernel {
                         value_row,
                         limits.array(),
                         limit_row,
-                        self.keep_smallest,
+                        &self.order,
                         &mut sort,
                         work,
                     )?;
@@ -585,16 +585,11 @@ impl PreparedAggregateKernel for NLargeIntKernel {
                     charge: &batch.charge,
                     allocator: &allocator,
                 };
-                let mut codec = BoundNCodecResources {
-                    charge: &batch.charge,
-                    allocator: &allocator,
-                };
-                core.merge_from_array_with_resources(
+                core.merge_from_array_with_sort_resources(
                     argument.array(),
                     address,
-                    self.keep_smallest,
+                    &self.order,
                     &mut sort,
-                    &mut codec,
                     work,
                 )?;
                 state.account(&core, work)

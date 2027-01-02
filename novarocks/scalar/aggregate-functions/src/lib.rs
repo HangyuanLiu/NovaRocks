@@ -71,6 +71,7 @@ mod aggregate_reduce;
 pub(crate) mod aggregate_statistics;
 mod aggregate_sum;
 mod aggregate_sum_owner;
+mod aggregate_value_codec;
 mod aggregate_window_adapter;
 mod aggregate_window_distinct;
 pub(crate) mod approx_distinct_kernel;

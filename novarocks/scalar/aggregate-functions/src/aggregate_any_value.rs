@@ -46,30 +46,27 @@ fn observed<T>(
     observation.finish(result)
 }
 impl AnyValueKernel {
-    fn output_type(&self) -> &DataType {
-        let FunctionResultType::Scalar(output) = &self.contract.call().selected().result_type
-        else {
-            unreachable!("validated result")
-        };
-        output.data_type()
+    fn source(&self) -> &FunctionValueType {
+        self.contract
+            .logical_argument_types()
+            .next()
+            .expect("checked any_value argument")
     }
     fn build<'s, I>(
         &self,
         states: I,
-        requires_representative: bool,
+        output: &FunctionValueType,
         control: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, KernelFailure>
     where
         I: ExactSizeIterator<Item = &'s AnyValueState<HostAggregateAllocator>>,
     {
-        observed(control, |work| {
-            self.values(states, requires_representative, work)
-        })
+        observed(control, |work| self.values(states, output, work))
     }
     fn values<'s>(
         &self,
         states: impl ExactSizeIterator<Item = &'s AnyValueState<HostAggregateAllocator>>,
-        requires_representative: bool,
+        output: &FunctionValueType,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
         let expected = states.len();
@@ -92,7 +89,7 @@ impl AnyValueKernel {
             }
             work.step()?;
             let value = state.output(&mut work)?;
-            if requires_representative && value.is_none() {
+            if !output.nullable() && value.is_none() {
                 return Err(internal(
                     "Grouped aggregate has no actual representative row",
                 ));
@@ -102,7 +99,12 @@ impl AnyValueKernel {
         if values.len() != expected {
             return Err(internal("any_value state iterator shortened its extent"));
         }
-        scalar::build_scalar_array(self.output_type(), values, &mut work)
+        scalar::build_typed_scalar_array(
+            output.data_type(),
+            Some(output.value_type()),
+            values,
+            &mut work,
+        )
     }
 }
 impl PreparedAggregateKernel for AnyValueKernel {
@@ -200,7 +202,12 @@ impl PreparedAggregateKernel for AnyValueKernel {
             if address >= argument.array().len() {
                 return Err(internal("any_value selected address is out of bounds"));
             }
-            state.update_from_array(argument.array(), address, &mut ScalarWork::new(Some(work)))
+            state.update_from_array(
+                argument.array(),
+                address,
+                self.source().value_type(),
+                &mut ScalarWork::new(Some(work)),
+            )
         });
         if result.is_err() {
             state.latch_failure();
@@ -248,7 +255,13 @@ impl PreparedAggregateKernel for AnyValueKernel {
             if address >= argument.array().len() {
                 return Err(internal("any_value merge address is out of bounds"));
             }
-            state.update_from_array(argument.array(), address, &mut ScalarWork::new(Some(work)))
+            // An empty partition emits NULL even when the input is required.
+            state.update_from_array(
+                argument.array(),
+                address,
+                self.contract.intermediate_type().value_type(),
+                &mut ScalarWork::new(Some(work)),
+            )
         });
         if result.is_err() {
             state.latch_failure();
@@ -263,7 +276,7 @@ impl PreparedAggregateKernel for AnyValueKernel {
     where
         I: ExactSizeIterator<Item = &'s Self::State>,
     {
-        self.build(states, false, control)
+        self.build(states, self.contract.intermediate_type(), control)
     }
     fn build_final<'s, I>(
         &self,
@@ -273,58 +286,8 @@ impl PreparedAggregateKernel for AnyValueKernel {
     where
         I: ExactSizeIterator<Item = &'s Self::State>,
     {
-        self.build(
-            states,
-            self.contract.call().function_id().as_str()
-                == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID,
-            control,
-        )
+        self.build(states, self.contract.final_type(), control)
     }
-}
-pub(super) fn supported(
-    ty: &DataType,
-    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<bool, KernelFailure> {
-    work.step().map_err(compile_failure)?;
-    Ok(match ty {
-        DataType::Null
-        | DataType::Boolean
-        | DataType::Int8
-        | DataType::Int16
-        | DataType::Int32
-        | DataType::Int64
-        | DataType::Float32
-        | DataType::Float64
-        | DataType::Utf8
-        | DataType::Utf8View
-        | DataType::Binary
-        | DataType::BinaryView
-        | DataType::LargeBinary
-        | DataType::Date32
-        | DataType::Timestamp(..)
-        | DataType::Decimal128(..)
-        | DataType::Decimal256(..) => true,
-        DataType::FixedSizeBinary(16) => true,
-        DataType::List(item) => supported(item.data_type(), work)?,
-        DataType::Struct(fields) => {
-            for field in fields {
-                if !supported(field.data_type(), work)? {
-                    return Ok(false);
-                }
-            }
-            true
-        }
-        DataType::Map(field, _) => {
-            let DataType::Struct(fields) = field.data_type() else {
-                return Ok(false);
-            };
-            if fields.len() != 2 {
-                return Ok(false);
-            };
-            supported(fields[0].data_type(), work)? && supported(fields[1].data_type(), work)?
-        }
-        _ => false,
-    })
 }
 /// Compare the original nullable result/state law against complete borrowed
 /// bindings. Only the source root NULL is replaced; every child promise,
@@ -375,13 +338,6 @@ pub(super) fn validate_contract(
     };
     let representative = contract.call().function_id().as_str()
         == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID;
-    if !supported(source.data_type(), work)? {
-        return Err(invalid(&format!(
-            "{} has no installed input profile for {:?}",
-            contract.call().function_id().as_str(),
-            source
-        )));
-    }
     let matches_output = if representative {
         matches!(
             source.value_type().kind(),

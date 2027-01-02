@@ -120,6 +120,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/agg_variance_stddev`
 - `sql-case:aggregate/aggregate_filter_calls`
 - `sql-case:aggregate/aggregate_filter_two_phase`
+- `sql-case:aggregate/aggregate_value_types`
 - `sql-case:aggregate/array_agg_json_semantic_schema`
 - `sql-case:aggregate/avg_distinct_partition_union`
 - `sql-case:aggregate/b7a_map_grouping_identity`
@@ -256,6 +257,7 @@ Connector metadata planning, admission, and scan preparation
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
@@ -1693,6 +1695,7 @@ Object-store access and object read, write, and delete behavior
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-storage-roles` · [definition](../system-test-runner/src/scenarios/hive_storage_roles.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -1837,6 +1840,10 @@ Plan inspection and general optimizer decisions visible in the plan
 
 - `sql-case:optimizer/optimizer_rule_stats_dist`
 
+**System primary**
+
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
+
 **System secondary**
 
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
@@ -1876,7 +1883,9 @@ Predicate derivation, movement, and pushdown in optimized plans
 **System secondary**
 
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 
 ### `optimizer.subquery`
 
@@ -2142,6 +2151,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/hive-split-pressure` · [definition](../system-test-runner/src/scenarios/hive_split_pressure.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2469,6 +2479,7 @@ Data-split placement and scan producer execution across pipelines
 **System secondary**
 
 - `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 
 ### `set-operation`
@@ -2617,6 +2628,7 @@ SQL session configuration and property semantics
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
@@ -2717,6 +2729,7 @@ Subquery evaluation, cardinality checks, and correlated results
 
 - `sql-case:subquery/correlated_count_expression`
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
+- `sql-case:subquery/correlated_scalar_value_types`
 - `sql-case:subquery/in_subquery_as_a_value`
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
@@ -3060,6 +3073,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/topn_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
+- `sql-case:analytic/window_aggregate_value_types`
 - `sql-case:analytic/window_result_domain_handoff`
 
 **SQL secondary**

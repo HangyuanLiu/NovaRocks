@@ -164,7 +164,7 @@ fn recipe() -> Recipe {
         location:"s3://lake/root/db.db/t".into(),branch:"main".into(),
         schema:serde_json::from_value(serde_json::json!({
             "version":3,"id":2,"fields":[{"id":0,"name":"id","type":"INT"},{"id":4,"name":"name","type":"STRING"}],
-            "highestFieldId":4,"partitionKeys":[],"primaryKeys":[],"options":{"file.format":"parquet"},"comment":null
+            "highestFieldId":4,"partitionKeys":[],"primaryKeys":[],"options":{"file.format":"parquet","owner":"spark"},"comment":null
         })).unwrap(),snapshot:None,projection:vec![4,0],
     }
 }
@@ -196,6 +196,7 @@ fn wire_contract_rejects_wrong_owner_and_credentials_and_keeps_empty_explicit() 
     let restored = decode(1, &bytes).unwrap();
     assert_eq!(restored.projection(), &[4, 0]);
     assert_eq!(restored.schema_id(), 2);
+    assert_eq!(restored.recipe.schema.options()["owner"], "spark");
     assert!(restored.snapshot_id().is_none());
     assert!(decode(2, &bytes).is_err());
     let mut envelope = PaimonSdkPayload::decode(bytes).unwrap();
@@ -206,6 +207,35 @@ fn wire_contract_rejects_wrong_owner_and_credentials_and_keeps_empty_explicit() 
         .schema
         .copy_with_options([("s3.secret-key".into(), "hidden".into())].into());
     assert!(PaimonReadView::encode(private).is_err());
+}
+
+#[tokio::test]
+async fn split_planning_uses_the_coordinator_runtime_on_a_connector_thread() {
+    let expected = tokio::runtime::Handle::current().id();
+    let mut source = Source::new(
+        request(),
+        [1; 32],
+        None,
+        Box::pin(async move {
+            assert_eq!(tokio::runtime::Handle::current().id(), expected);
+            tokio::task::yield_now().await;
+            assert_eq!(tokio::runtime::Handle::current().id(), expected);
+            Ok(Plan::from_splits(None, vec![]))
+        }),
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            assert!(source.poll(&mut cx, 1).is_pending());
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            let Poll::Ready(Ok(batch)) = source.poll(&mut cx, 1) else {
+                panic!("expected the resumed plan to finish");
+            };
+            assert!(batch.no_more_splits());
+            assert!(tokio::runtime::Handle::try_current().is_err());
+        });
+    });
 }
 
 #[tokio::test]

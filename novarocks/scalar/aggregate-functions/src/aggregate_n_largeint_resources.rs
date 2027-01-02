@@ -14,110 +14,12 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! External admission for reached N decimal codec calls. Library invoices are
-//! deliberately uncalibrated policy estimates, not private byte upper bounds.
-//! Returned String backing has an independent OWN scope. Caller diagnostics,
-//! allocator metadata, invocation Data and escaped output remain caller-owned.
-
-use super::aggregate_n_core::NCodecResources;
+//! Resource reservations for top-N sorting and LARGEINT emission.
 use novarocks_functions::KernelFailure;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarWork;
 use novarocks_functions::kernel_control::{internal, invalid};
 use novarocks_functions::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
-
-/// Versioned engineering policy over public calls and reached input bytes.
-/// No calibration or internal allocation proof is implied by these invoices.
-pub(super) struct NCodecBudgetPolicyV1;
-impl NCodecBudgetPolicyV1 {
-    const FORMAT_INVOICE: usize = 8192;
-    const PARSE_BASE: usize = 4096;
-    const PARSE_PER_BYTE: usize = 16;
-
-    fn parse_invoice(text_bytes: usize) -> Result<usize, KernelFailure> {
-        text_bytes
-            .checked_mul(Self::PARSE_PER_BYTE)
-            .and_then(|bytes| bytes.checked_add(Self::PARSE_BASE))
-            .ok_or(KernelFailure::ResourceExhausted)
-    }
-}
-
-// The codec requests 77 magnitude digits and one sign byte.
-const FORMAT_STRING_BYTES: usize = 78;
-
-pub(super) struct NCodecReservation {
-    // Body text is destroyed before this inline lease. Keep the OWN loan until
-    // after the library loan; neither field creates new host authority backing.
-    _library: OpaqueReservation,
-    _returned_string: Option<OpaqueReservation>,
-}
-
-pub(super) struct BoundNCodecResources<'a> {
-    pub(super) charge: &'a OpaqueRetainedCharge,
-    pub(super) allocator: &'a HostAggregateAllocator,
-}
-impl BoundNCodecResources<'_> {
-    fn reserve(&self, bytes: usize) -> Result<OpaqueReservation, KernelFailure> {
-        let loan = self.charge.reserve_operation(bytes)?;
-        if !loan.belongs_to_allocator(self.allocator) {
-            return Err(invalid(
-                "min_n/max_n codec reservation uses another host authority",
-            ));
-        }
-        Ok(loan)
-    }
-}
-fn flush(work: &mut ScalarWork<'_, '_>) -> Result<(), KernelFailure> {
-    work.flush()
-}
-impl NCodecResources for BoundNCodecResources<'_> {
-    type Reservation = NCodecReservation;
-
-    fn before_decimal256_format(
-        &mut self,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<Self::Reservation, KernelFailure> {
-        flush(work)?;
-        let returned_string = self.reserve(FORMAT_STRING_BYTES)?;
-        let library = self.reserve(NCodecBudgetPolicyV1::FORMAT_INVOICE)?;
-        Ok(NCodecReservation {
-            _library: library,
-            _returned_string: Some(returned_string),
-        })
-    }
-    fn after_decimal256_format(
-        &mut self,
-        text: &str,
-        _capacity: usize,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), KernelFailure> {
-        if text.len() > FORMAT_STRING_BYTES {
-            return Err(internal(
-                "min_n/max_n decimal256 formatter exceeded its owned String extent",
-            ));
-        }
-        flush(work)
-    }
-    fn before_decimal256_parse(
-        &mut self,
-        text_bytes: usize,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<Self::Reservation, KernelFailure> {
-        flush(work)?;
-        let bytes = NCodecBudgetPolicyV1::parse_invoice(text_bytes)?;
-        let library = self.reserve(bytes)?;
-        Ok(NCodecReservation {
-            _library: library,
-            _returned_string: None,
-        })
-    }
-    fn after_decimal256_parse(
-        &mut self,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), KernelFailure> {
-        flush(work)
-    }
-}
 
 /// Two actual checkpoint/cause diagnostics plus one original error String.
 pub(super) fn operation_prefix_bytes() -> Result<usize, KernelFailure> {
@@ -181,11 +83,15 @@ impl super::aggregate_n_core::NSortResources for BoundNSortResources<'_> {
         len: usize,
         _work: &mut ScalarWork<'_, '_>,
     ) -> Result<Self::Reservation, KernelFailure> {
-        BoundNCodecResources {
-            charge: self.charge,
-            allocator: self.allocator,
+        let loan = self
+            .charge
+            .reserve_operation(NLibraryBudgetPolicyV1::sort(len)?)?;
+        if !loan.belongs_to_allocator(self.allocator) {
+            return Err(invalid(
+                "min_n/max_n sort reservation uses another host authority",
+            ));
         }
-        .reserve(NLibraryBudgetPolicyV1::sort(len)?)
+        Ok(loan)
     }
 }
 
@@ -193,7 +99,6 @@ impl super::aggregate_n_core::NSortResources for BoundNSortResources<'_> {
 pub(super) struct NEmissionGeometry {
     pub(super) rows: usize,
     pub(super) values: usize,
-    utf8: usize,
     encoded: usize,
     has_empty_state: bool,
 }
@@ -210,25 +115,11 @@ impl NEmissionGeometry {
         self.has_empty_state |= core.values.is_empty();
         for value in &core.values {
             work.step()?;
-            let encoded = match value {
-                V::Bool(_) => 2,
-                V::Int64(_) | V::Float64(_) | V::Timestamp(_) => 9,
-                V::Date32(_) => 5,
-                V::Decimal128(_) => 17,
-                V::Decimal256(_) => 83,
-                V::Utf8(bytes) => {
-                    self.utf8 = add(self.utf8, bytes.len())?;
-                    add(5, bytes.len())?
-                }
-                // Private state provenance is Fixed16 update or the original
-                // eight-leaf decoder; no public legal codec shape is rejected.
-                _ => {
-                    return Err(internal(
-                        "min_n/max_n emission has an invalid private scalar producer",
-                    ));
-                }
-            };
-            self.encoded = add(self.encoded, encoded)?;
+            // Both update and the typed decoder retain LARGEINT in 16 bytes.
+            if !matches!(value, V::Decimal128(_)) {
+                return Err(internal("invalid retained LARGEINT value"));
+            }
+            self.encoded = add(self.encoded, 17)?;
         }
         Ok(())
     }
@@ -250,7 +141,6 @@ impl NEmissionGeometry {
                 bytes::<Option<AggScalarValue>>(self.values)?,
             )?;
             for term in [
-                self.utf8,
                 flat,
                 bytes::<Option<i128>>(self.values)?,
                 offsets,

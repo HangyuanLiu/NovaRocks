@@ -541,9 +541,9 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `statistics_enabled`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`boolean`，公开基准为 `true`，目录配置为 `iceberg.table-statistics-enabled`。关闭后，规划器不从该目录取得表统计。`SHOW STATS` 保留可见列和汇总行，统计字段为 NULL。对象解析和授权照常执行。已缓存的统计也不会用于本次查询。
+`boolean`，默认 `true`。Iceberg 和 Hive 分别沿用 `iceberg.table-statistics-enabled` 和 `hive.table-statistics-enabled`。关闭后规划器跳过该目录的表统计和已缓存统计。对象解析和授权照常执行。Iceberg 的 `SHOW STATS` 保留可见列和汇总行，统计字段为 NULL。Hive 仍按扫描条件选择分区。
 
 `SET SESSION lake.statistics_enabled = false` · `RESET SESSION lake.statistics_enabled`
 
@@ -557,25 +557,25 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `parquet_max_read_block_row_count`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`integer`，128 至 65536 行。公开基准为 `8192`，来源为部署 `parquet.max-read-block-row-count。控制 Parquet 单次读取块的行数。对宽表同时观察读取大小和内存。
+`integer`，128 至 65536 行。公开基准为 `8192`，来源为部署 `parquet.max-read-block-row-count`。控制 Parquet 单次读取块的行数。对宽表同时观察读取大小和内存。
 
 `SET SESSION lake.parquet_max_read_block_row_count = 4096` · `RESET SESSION lake.parquet_max_read_block_row_count`
 
 ### `parquet_max_read_block_size`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`varchar`，非负数据量文本。公开基准为 `16MB`，来源为部署 `parquet.max-read-block-size。指定 Parquet 读取块大小。0B 能被记录，正常读数据使用正大小，配合行数限制观察。
+`varchar`，非负数据量文本。公开基准为 `16MB`，来源为部署 `parquet.max-read-block-size`。指定 Parquet 读取块大小。0B 能被记录，正常读数据使用正大小，配合行数限制观察。
 
 `SET SESSION lake.parquet_max_read_block_size = '8MB'` · `RESET SESSION lake.parquet_max_read_block_size`
 
 ### `parquet_use_column_index`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`boolean`，true 或 false。没有固定公开值，来源为执行节点 `parquet.use-column-index。默认由执行节点配置决定。即使 SHOW SESSION 的 Default 为空也不能推定关闭。检查文件有无列索引和可利用的谓词。
+`boolean`，true 或 false。Hive 默认沿用目录的 `parquet.use-column-index`，未指定时为 `true`。Iceberg 默认由执行节点决定，SHOW SESSION 的 Default 为空时仍可能启用。检查文件有无列索引和可利用的谓词。
 
 `SET SESSION lake.parquet_use_column_index = false` · `RESET SESSION lake.parquet_use_column_index`
 
@@ -683,6 +683,36 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 <!-- doc:session Hive -->
 
 默认沿用 `hive.projection-pushdown-enabled`，未配置时为 `true`。用 `SET SESSION shop.projection_pushdown_enabled = false` 可对照整列读取结果。用 `RESET SESSION shop.projection_pushdown_enabled` 恢复 shop 的部署值。参见[嵌套字段](catalogs.md#读取嵌套字段)。
+
+### `partition_statistics_sample_size`
+
+<!-- doc:session Hive -->
+
+`integer`，至少为 `1`。默认沿用 `hive.partition-statistics-sample-size`，未配置时为 `100`。例如 `SET SESSION shop.partition_statistics_sample_size = 2` 让每次扫描最多用两个已选分区估算。尚未完成分区选择时不抽取前缀样本。
+
+### `ignore_corrupted_statistics`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认沿用 `hive.ignore-corrupted-statistics`，未配置时为 `false`。开启后遇到 `HIVE_CORRUPTED_COLUMN_STATISTICS` 时以未知估计继续规划。不会忽略文件损坏或 HMS 服务错误。
+
+### `parquet_ignore_statistics`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认 `false`。检查文件统计是否影响读取时可临时开启，查询仍执行原过滤。 目录可用 `parquet.ignore-statistics` 指定默认值。
+
+### `parquet_use_bloom_filter`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认 `true`。允许用 Bloom 过滤器排除行组。留在候选集中的行仍需判断。 目录可用 `parquet.use-bloom-filter` 指定默认值。
+
+### `parquet_small_file_threshold`
+
+<!-- doc:session Hive -->
+
+`varchar`，填带单位的数据量，最大 `15MB`。默认 `3MB`。例如 `SET SESSION shop.parquet_small_file_threshold = '0B'` 可观察分段读取。 目录可用 `parquet.small-file-threshold` 指定默认值。
 
 ### `parquet_use_column_names`
 

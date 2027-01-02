@@ -31,16 +31,12 @@ use std::{
 pub(super) enum Length {
     Limit,
     Count,
-    Utf8,
-    DecimalText,
 }
 impl Length {
     fn code(self) -> u16 {
         match self {
             Self::Limit => 75,
             Self::Count => 76,
-            Self::Utf8 => 77,
-            Self::DecimalText => 78,
         }
     }
 }
@@ -51,10 +47,6 @@ enum NStateFailure {
     Malformed(BoundedDetail),
     Contract(BoundedDetail),
     NumericConversion(TryFromIntError),
-    Utf8 {
-        carrier: &'static str,
-        source: std::str::Utf8Error,
-    },
     Slice {
         carrier: BoundedDetail,
         source: std::array::TryFromSliceError,
@@ -73,9 +65,6 @@ impl fmt::Display for NStateFailure {
             | Self::Malformed(detail)
             | Self::Contract(detail) => detail.fmt(f),
             Self::NumericConversion(_) => f.write_str("min_n/max_n limit overflow"),
-            Self::Utf8 { carrier, source } => {
-                write!(f, "min_n/max_n {carrier} decode failed: {source}")
-            }
             Self::Slice { carrier, .. } => write!(f, "min_n/max_n {carrier} decode failed"),
             Self::Format { kind, required, .. } => write!(
                 f,
@@ -88,7 +77,6 @@ impl Error for NStateFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::NumericConversion(source) | Self::Format { source, .. } => Some(source),
-            Self::Utf8 { source, .. } => Some(source),
             Self::Slice { source, .. } => Some(source),
             _ => None,
         }
@@ -102,7 +90,7 @@ impl FailureProjection for NStateFailure {
                 FailureClass::Data,
                 novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT,
             ),
-            Self::Malformed(_) | Self::Utf8 { .. } => {
+            Self::Malformed(_) => {
                 novarocks_functions::DataFailureReason::InvalidEncoding.failure_fact()
             }
             Self::NumericConversion(_) => {
@@ -157,9 +145,6 @@ pub(super) fn contract(detail: impl fmt::Display) -> KernelFailure {
 pub(super) fn numeric_conversion(source: TryFromIntError) -> KernelFailure {
     KernelFailure::from_domain(NStateFailure::NumericConversion(source))
 }
-pub(super) fn utf8(carrier: &'static str, source: std::str::Utf8Error) -> KernelFailure {
-    KernelFailure::from_domain(NStateFailure::Utf8 { carrier, source })
-}
 pub(super) fn slice(carrier: &str, source: std::array::TryFromSliceError) -> KernelFailure {
     KernelFailure::from_domain(NStateFailure::Slice {
         carrier: BoundedDetail::truncating_display(carrier),
@@ -175,39 +160,12 @@ pub(super) fn encoded_len(kind: Length, required: usize) -> Result<u32, KernelFa
         })
     })
 }
-#[derive(Debug)]
-struct NDecimalParseFailure<E>(E);
-impl<E: Error> fmt::Display for NDecimalParseFailure<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("min_n/max_n decimal256 parse failed")
-    }
-}
-impl<E: Error + 'static> Error for NDecimalParseFailure<E> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.0)
-    }
-}
-impl<E> FailureProjection for NDecimalParseFailure<E> {
-    fn failure_fact(&self) -> FailureFact {
-        novarocks_functions::DataFailureReason::InvalidEncoding.failure_fact()
-    }
-}
-impl<E: Error + Send + Sync + 'static> OuterFailureProjection for NDecimalParseFailure<E> {}
-pub(super) fn decimal_parse<E: Error + Send + Sync + 'static>(source: E) -> KernelFailure {
-    KernelFailure::from_domain(NDecimalParseFailure(source))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn each_n_state_length_keeps_exact_format_extent_and_real_narrowing_source() {
-        for kind in [
-            Length::Limit,
-            Length::Count,
-            Length::Utf8,
-            Length::DecimalText,
-        ] {
+        for kind in [Length::Limit, Length::Count] {
             let Ok(limit) = usize::try_from(u32::MAX) else {
                 continue;
             };

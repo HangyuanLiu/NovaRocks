@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact MAX_N/MIN_N over the original tracked scalar and scalar codec.
-use super::aggregate_by::HostByBuffer;
+//! MAX_N/MIN_N retain the best values in SQL order.
 use super::aggregate_n_core::NState;
+use super::aggregate_value_codec::HostBuffer;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
@@ -32,7 +32,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(super) struct NKernel {
     pub(super) contract: Arc<AggregateCallContract>,
-    pub(super) keep_smallest: bool,
+    pub(super) order: scalar::RetainedOrder,
     pub(super) local_stages: bool,
 }
 fn observed<T>(
@@ -46,14 +46,14 @@ fn observed<T>(
     let result = work.finish_result(result);
     observation.finish(result)
 }
-impl NKernel {
-    fn output_type(&self) -> &DataType {
-        let FunctionResultType::Scalar(output) = &self.contract.call().selected().result_type
-        else {
-            unreachable!("validated scalar")
-        };
-        output.data_type()
-    }
+pub(super) fn top_order(contract: &AggregateCallContract, smallest: bool) -> scalar::RetainedOrder {
+    let input = contract
+        .logical_argument_types()
+        .next()
+        .expect("validated top-N value");
+    // A stable sort keeps winners first. Top-level NULLs are skipped.
+    // Descending reverses the whole comparison, including nested NULLs.
+    scalar::RetainedOrder::new(input, smallest, !smallest)
 }
 impl PreparedAggregateKernel for NKernel {
     fn supports_local_stages(&self) -> bool {
@@ -72,7 +72,7 @@ impl PreparedAggregateKernel for NKernel {
             .map_err(novarocks_functions::kernel_control::compile_failure)?;
         Ok(Arc::new(Self {
             contract,
-            keep_smallest: self.keep_smallest,
+            order: self.order.clone(),
             local_stages: self.local_stages,
         }))
     }
@@ -157,7 +157,7 @@ impl PreparedAggregateKernel for NKernel {
                 value_row,
                 keys.array(),
                 key_row,
-                self.keep_smallest,
+                &self.order,
                 &mut ScalarWork::new(Some(work)),
             )
         });
@@ -216,7 +216,7 @@ impl PreparedAggregateKernel for NKernel {
             state.merge_from_array(
                 argument.array(),
                 address,
-                self.keep_smallest,
+                &self.order,
                 &mut ScalarWork::new(Some(work)),
             )
         });
@@ -270,7 +270,7 @@ impl NKernel {
                     return Err(KernelFailure::InstanceFailed);
                 }
                 work.step()?;
-                let mut bytes = HostByBuffer(HostVec::new_in(state.allocator.clone()));
+                let mut bytes = HostBuffer(HostVec::new_in(state.allocator.clone()));
                 state.serialize(&mut bytes, &mut work)?;
                 work.flush()?;
                 builder.append_value(&bytes.0)?;
@@ -293,7 +293,13 @@ impl NKernel {
         observed(control, |work| {
             let mut work = ScalarWork::new(Some(work));
             let values = final_values(states, &mut work)?;
-            scalar::build_scalar_array(self.output_type(), values, &mut work)
+            let output = self.contract.final_type();
+            scalar::build_typed_scalar_array(
+                output.data_type(),
+                Some(output.value_type()),
+                values,
+                &mut work,
+            )
         })
     }
 }
@@ -340,39 +346,12 @@ pub(super) fn validate_contract(
         return Err(invalid("min_n/max_n requires a scalar result"));
     };
     work.step().map_err(compile_failure)?;
-    if value.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
-        return Err(invalid(&format!(
-            "{} has no installed min_n/max_n logical input profile for {:?}",
-            contract.call().function_id().as_str(),
-            value.logical_type()
-        )));
-    }
-    // The installed profile must close the original scalar state codec in
-    // every phase; legacy Single-only nested/Binary slices remain outside it.
-    let source = matches!(
-        value.data_type(),
-        DataType::Null
-            | DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::Date32
-            | DataType::Timestamp(..)
-            | DataType::Decimal128(..)
-            | DataType::Decimal256(..)
-            | DataType::FixedSizeBinary(16)
-    );
     let integer = limit.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && matches!(
             limit.data_type(),
             DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
         );
-    if !source || !integer {
+    if !integer {
         return Err(invalid(&format!(
             "{} has no installed min_n/max_n input profile for {:?}",
             contract.call().function_id().as_str(),

@@ -724,7 +724,7 @@ fn build_paimon_control_factory(
     let factory = match paused_paimon_catalogs(input.config) {
         Some(mut catalogs) => {
             for (handle, deployment) in &mut catalogs {
-                deployment.install(handle, input.filesystem, None)?;
+                deployment.install(handle, input.filesystem, input.runtime.clone(), None)?;
             }
             PaimonControlRoleBindingFactory::with_static_catalogs(catalogs)
         }
@@ -739,7 +739,12 @@ fn build_paimon_execution_factory(
     let factory = match paused_paimon_catalogs(input.config) {
         Some(mut catalogs) => {
             for (handle, deployment) in &mut catalogs {
-                deployment.install(handle, input.filesystem, Some(scan_io.range_service()))?;
+                deployment.install(
+                    handle,
+                    input.filesystem,
+                    input.runtime.clone(),
+                    Some(scan_io.range_service()),
+                )?;
             }
             PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs)
         }
@@ -829,7 +834,7 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, Duration, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, Integer, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
@@ -887,6 +892,41 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 detail: "Missing Hive split settings",
             });
         };
+        use novarocks_hive::properties::{self as hive, parquet as pq};
+        let (
+            Some(Public(Boolean(statistics))),
+            Some(Public(Integer(sample))),
+            Some(Public(Boolean(ignore_corrupt))),
+        ) = (
+            defaults.get(hive::SESSION_STATISTICS),
+            defaults.get(hive::SESSION_SAMPLE),
+            defaults.get(hive::SESSION_IGNORE_CORRUPT),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive statistics settings",
+            });
+        };
+        let (
+            Some(Public(Boolean(ignore_statistics))),
+            Some(Public(Boolean(index))),
+            Some(Public(Boolean(bloom))),
+            Some(Public(DataSize(block))),
+            Some(Public(Integer(rows))),
+            Some(Public(DataSize(small))),
+        ) = (
+            defaults.get(pq::SESSION_IGNORE),
+            defaults.get(pq::SESSION_INDEX),
+            defaults.get(pq::SESSION_BLOOM),
+            defaults.get(pq::SESSION_BLOCK),
+            defaults.get(pq::SESSION_ROWS),
+            defaults.get(pq::SESSION_SMALL),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive Parquet settings",
+            });
+        };
         let size = |name, bytes: u64, description| {
             PropertyDeclaration::catalog(
                 name,
@@ -901,6 +941,15 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )
         };
         Ok(vec![
+            PropertyDeclaration::catalog(hive::SESSION_STATISTICS,T::Boolean,Some(V::Boolean(*statistics)),"Expose table statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(hive::STATISTICS)),
+            PropertyDeclaration::catalog(hive::SESSION_SAMPLE,T::Integer,Some(V::Integer(*sample)),"Maximum sample size of the partitions column statistics",false,|v| match v {V::Integer(n) if *n > 0=> Ok(()), _=>Err("Expected a positive sample size".into())})?.with_default_source(Source::Deployment(hive::SAMPLE)),
+            PropertyDeclaration::catalog(hive::SESSION_IGNORE_CORRUPT,T::Boolean,Some(V::Boolean(*ignore_corrupt)),"Experimental: Ignore corrupted statistics rather than failing",false,|_|Ok(()))?.with_default_source(Source::Deployment(hive::IGNORE_CORRUPT)),
+            PropertyDeclaration::catalog(pq::SESSION_IGNORE,T::Boolean,Some(V::Boolean(*ignore_statistics)),"Ignore statistics from Parquet to allow querying files with corrupted or incorrect statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::IGNORE)),
+            PropertyDeclaration::catalog(pq::SESSION_INDEX,T::Boolean,Some(V::Boolean(*index)),"Use Parquet column index",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::INDEX)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOOM,T::Boolean,Some(V::Boolean(*bloom)),"Use Parquet Bloom filters",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::BLOOM)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOCK,T::Varchar,Some(V::Varchar(format!("{block}B"))),"Parquet: Maximum size of a block to read",false,|v| match v {V::Varchar(value) if pq::size(pq::BLOCK,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::BLOCK)),
+            PropertyDeclaration::catalog(pq::SESSION_ROWS,T::Integer,Some(V::Integer(*rows)),"Parquet: Maximum number of rows read in a batch",false,|v| match v {V::Integer(n) if pq::row_count(*n).is_some()=>Ok(()), _=>Err("Expected 128 to 65536 rows".into())})?.with_default_source(Source::Deployment(pq::ROWS)),
+            PropertyDeclaration::catalog(pq::SESSION_SMALL,T::Varchar,Some(V::Varchar(format!("{small}B"))),"Parquet: Size below which a parquet file will be read entirely",false,|v| match v {V::Varchar(value) if pq::size(pq::SMALL,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::SMALL)),
             PropertyDeclaration::catalog(
                 SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
                 T::Varchar,

@@ -272,9 +272,7 @@ FROM (VALUES (1, 5, 1), (2, 4, 0)) t(k, x, n);
 SELECT max(x, 10001) OVER () FROM (VALUES 1, 2) t(x);
 
 -- query 43
--- @non_trino=Trino runs DISTINCT with two-argument extrema in a window.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT min(DISTINCT x, 2) OVER () FROM (VALUES 1, 1, 2) t(x);
+SELECT min(DISTINCT x, 2) OVER () AS smallest FROM (VALUES 1, 1, 2) t(x);
 
 -- query 44
 -- Partitions read from separate files stay apart.

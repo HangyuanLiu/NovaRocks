@@ -15,12 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Whole N gather/builder scope and last-alias custody, using original authors.
-use super::aggregate_by::HostByBuffer;
 use super::aggregate_n_core::NState;
 use super::aggregate_n_largeint_operation::{NDataDomain, project_failure};
-use super::aggregate_n_largeint_resources::{
-    BoundNCodecResources, NEmissionGeometry, operation_prefix_bytes,
-};
+use super::aggregate_n_largeint_resources::{NEmissionGeometry, operation_prefix_bytes};
+use super::aggregate_value_codec::HostBuffer;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::ArrayRef;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
@@ -110,6 +108,7 @@ where
             }
             scalar::build_scalar_array_with_largeint_observation(
                 contract.final_type().data_type(),
+                Some(contract.final_type().value_type()),
                 values,
                 &mut scalar_work,
             )
@@ -120,12 +119,8 @@ where
             for state in states {
                 scalar_work.step()?;
                 state.with_core(|core| {
-                    let mut bytes = HostByBuffer(HostVec::new_in(core.allocator.clone()));
-                    let mut codec = BoundNCodecResources {
-                        charge: &charge,
-                        allocator: &core.allocator,
-                    };
-                    core.serialize_with_codec_resources(&mut bytes, &mut codec, &mut scalar_work)?;
+                    let mut bytes = HostBuffer(HostVec::new_in(core.allocator.clone()));
+                    core.serialize(&mut bytes, &mut scalar_work)?;
                     scalar_work.flush()?;
                     builder.append_value(&bytes.0)?;
                     scalar_work.flush()
