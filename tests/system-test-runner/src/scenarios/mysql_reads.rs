@@ -29,7 +29,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    RoleTarget, TestClusterOwner,
+    RoleFile, RoleTarget, TestClusterOwner,
     mysql::{CaseBinding, MySqlBatch, MySqlSide, MySqlTestTls, private_database},
     preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
 };
@@ -93,6 +93,18 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         )?;
         let fixture = Fixture::new(batch)?;
         let mut launch = ScenarioLaunchConfig::default();
+        // One chunks row is 128 KiB. As in the connector backpressure scenario,
+        // keep each worker queue small enough that a stopped client cannot
+        // absorb the entire 64 MiB result in the default local exchange.
+        for key in [
+            "task.max-local-exchange-buffer-size",
+            "sink.max-buffer-size",
+            "exchange.max-buffer-size",
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Config, key, "128kB");
+        }
         let (user, pass) = MySqlSide::NovaRocks.credentials(true);
         let catalog = |name: &str, zone: &str, comment: bool| {
             let mut properties = BTreeMap::from([
