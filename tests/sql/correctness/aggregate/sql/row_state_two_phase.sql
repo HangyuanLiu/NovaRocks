@@ -21,6 +21,7 @@ CREATE TABLE ${case_db}.row_exchange (
 ) WITH (format_version = 3, partitioning = ARRAY['part_id']);
 
 -- query 2
+-- @expect_update_count=3072
 INSERT INTO ${case_db}.row_exchange
 SELECT p, i % 4, (p - 1) * 512 + i, IF(i % 5 = 0, NULL, i % 3)
 FROM UNNEST(sequence(1, 6)) parts(p)
