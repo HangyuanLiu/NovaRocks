@@ -65,7 +65,7 @@ impl Source {
             });
         }
         let plan = if let Some(plan) = &t.plan {
-            if t.keys().iter().ne(input.columns.iter().copied()) {
+            if t.relation_keys().iter().ne(input.columns.iter().copied()) {
                 return Err(invalid());
             }
             plan.clone()
@@ -367,7 +367,7 @@ pub(super) fn apply(
         _ => p.output_estimate.clone(),
     };
     Ok(Some(AppliedRelation {
-        columns: table.keys(),
+        columns: table.relation_keys(),
         table,
         types: p.outputs.clone(),
         guarantee,

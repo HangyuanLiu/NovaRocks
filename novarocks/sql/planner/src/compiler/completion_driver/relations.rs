@@ -115,7 +115,7 @@ impl Batch {
         residual: Vec<(ScalarId, Option<usize>)>,
         estimate: RelationEstimate,
     ) -> ResultOf<Option<Candidate>> {
-        if outputs.is_empty()
+        if (outputs.is_empty() && !matches!(op, RelationOperation::Join { .. }))
             || outputs.iter().any(|c| {
                 novarocks_connector_types::connector_type_for_value_type(&c.value_type).is_none()
             })
@@ -149,6 +149,11 @@ impl Batch {
         }
         source.remote_operations.push(label);
         let candidate = Candidate { id, scan, outputs };
+        // COUNT(*) can consume a join's multiplicity without reading a field.
+        // Only a parent with actual outputs can replace this subtree with a scan.
+        if candidate.outputs.is_empty() {
+            return Ok(Some(candidate));
+        }
         self.edits.push(Edit {
             path: path.to_vec(),
             candidate: candidate.clone(),
@@ -175,7 +180,9 @@ impl Batch {
             .collect::<std::collections::BTreeSet<_>>();
         used.extend(self.partitions);
         for n in self.needs.iter().rev() {
-            if let RelationRequest::Apply { inputs, .. } = &n.request {
+            if used.contains(&n.id)
+                && let RelationRequest::Apply { inputs, .. } = &n.request
+            {
                 used.extend(inputs);
             }
         }

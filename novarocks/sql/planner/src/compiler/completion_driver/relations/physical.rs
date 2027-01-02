@@ -20,6 +20,7 @@ use crate::common::JoinKind;
 use expressions::{Scope, limit};
 use optimizer::PhysicalPropertySet;
 use optimizer::optimized_tree::PlanExecutionProps;
+use optimizer::statistics::ColumnWidth;
 
 pub(super) struct Selected {
     input: Candidate,
@@ -54,7 +55,7 @@ pub(super) fn derived(
             .unwrap_or_default(),
         );
         column_bytes.push(c.and_then(|c| {
-            if matches!(c.width, optimizer::statistics::ColumnWidth::Variable { .. })
+            if matches!(c.width, ColumnWidth::Variable { .. })
                 && c.reported_width_source.is_none()
             {
                 return None;
@@ -62,13 +63,21 @@ pub(super) fn derived(
             Some((rows * c.row_size()).ceil() as u64)
         }));
     }
+    // A join used only for its multiplicity still carries one row-count
+    // value per row, with the same Int32 width as a count-only scan.
+    let bytes = if outputs.is_empty() {
+        let width = ColumnWidth::for_type(&arrow::datatypes::DataType::Int32);
+        Some((rows * width.bytes(0.0)).ceil() as u64)
+    } else {
+        column_bytes
+            .iter()
+            .try_fold(0u64, |total, n| total.checked_add((*n)?))
+    };
     RelationEstimate {
         columns,
         origin: EstimateOrigin::Derived,
         rows: Some(rows.ceil() as u64),
-        bytes: column_bytes
-            .iter()
-            .try_fold(0u64, |total, n| total.checked_add((*n)?)),
+        bytes,
         column_bytes,
     }
 }

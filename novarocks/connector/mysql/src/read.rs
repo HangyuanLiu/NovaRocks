@@ -164,14 +164,19 @@ impl Table {
         }
         Ok(out)
     }
+    // A scan needs a row-count key for an empty projection. A derived
+    // relation exposes only its declared outputs to the next operation.
+    fn relation_keys(&self) -> Vec<Key> {
+        self.columns
+            .iter()
+            .map(|c| Key(self.id, Some(c.ordinal)))
+            .collect()
+    }
     fn keys(&self) -> Vec<Key> {
         if self.columns.is_empty() {
             vec![Key(self.id, None)]
         } else {
-            self.columns
-                .iter()
-                .map(|c| Key(self.id, Some(c.ordinal)))
-                .collect()
+            self.relation_keys()
         }
     }
     fn bound(&self) -> Result<Vec<BoundColumn>, Error> {

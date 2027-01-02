@@ -521,6 +521,46 @@ fn limit_and_filter_are_offered_in_input_order() {
 }
 
 #[test]
+fn count_only_self_join_is_an_intermediate_relation_until_aggregation_is_accepted() {
+    use crate::compiler::{JoinDistributionType, JoinReorderingStrategy};
+
+    // Inspect the selected join proposal before the final scan assignments are frozen.
+    let sql = "select count(*) from orders l join orders r on l.order_key=r.order_key";
+    for mode in [RelationPushdown::Eager, RelationPushdown::Automatic] {
+        for (join, aggregate) in [(true, true), (true, false), (false, true)] {
+            let mut seed = query(sql);
+            let settings = &mut seed.session.optimizer_settings;
+            settings.join_distribution_type = Some(JoinDistributionType::Partitioned);
+            settings.join_reordering_strategy = Some(JoinReorderingStrategy::None);
+            settings.enable_global_runtime_filter = Some(false);
+            let (ops, reads, shape) = complete(bind_capable(seed, mode), |op| match op {
+                RelationOperation::Join { .. } => join,
+                RelationOperation::Aggregate { .. } => aggregate,
+                _ => true,
+            });
+            assert!(
+                ops.iter().any(|op| matches!(
+                    op,
+                    RelationOperation::Join { outputs, .. } if outputs.is_empty()
+                )),
+                "{ops:?} {shape:?}"
+            );
+            assert_eq!(
+                ops.iter()
+                    .any(|op| matches!(op, RelationOperation::Aggregate { .. })),
+                join,
+                "{ops:?}"
+            );
+            let pushed = join && aggregate;
+            assert_eq!(reads.len(), if pushed { 1 } else { 2 }, "{shape:?}");
+            assert!(reads.iter().all(|r| !r.columns().is_empty()));
+            assert_eq!(shape.iter().any(|s| s.starts_with("join")), !pushed);
+            assert_eq!(shape.iter().any(|s| s.starts_with("aggregate")), !pushed);
+        }
+    }
+}
+
+#[test]
 fn accepting_just_the_join_keeps_aggregation_in_the_engine() {
     let (ops, reads, shape) = drive(
         "select o.order_key, count(i.order_key) from orders o left join items i on o.order_key=i.order_key group by o.order_key",
