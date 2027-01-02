@@ -280,9 +280,10 @@ pub(super) async fn finish(
 }
 
 pub(super) fn fails(sql: &mut SqlSession, statement: &str, name: &str) -> Result<()> {
-    let failure = sql
-        .execute(statement)
-        .expect_err("unreadable Iceberg input");
+    let failure = match sql.execute(statement) {
+        Err(failure) => failure,
+        Ok(_) => bail!("{statement}: expected {name} for unreadable Iceberg input"),
+    };
     let StatementFailure::Trino(error) = &failure else {
         bail!("{statement}: {failure}")
     };
@@ -302,7 +303,11 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
             let select = format!("SELECT d FROM {table} ORDER BY d NULLS LAST");
             let show = format!("SHOW STATS FOR {table}");
             if matches!(layout, Layout::Rewritten) {
-                for statement in [select, show] {
+                for statement in [
+                    select,
+                    show,
+                    format!("SHOW STATS FOR (SELECT d FROM {table})"),
+                ] {
                     fails(sql, &statement, "NOT_SUPPORTED")?;
                 }
                 continue;

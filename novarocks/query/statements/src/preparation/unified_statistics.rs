@@ -44,16 +44,13 @@ use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricRequest,
 };
 
-/// Application-side classification of a statistics read that cannot be
-/// represented as conservative missing evidence.  The SQL projection maps
-/// these values into its own typed fatal vocabulary without importing a
-/// connector error or capability.
+/// Keep the connector failure intact until the caller can distinguish a
+/// request for displayed statistics from optional optimizer evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatisticsResolutionFailure {
     OwnerMismatch,
     IncarnationMismatch,
     DataVersionMismatch,
-    CorruptEvidence(String),
     Connector(ConnectorError),
 }
 
@@ -140,12 +137,7 @@ impl UnifiedStatisticsResolver {
                 context,
             })
             .await
-            .map_err(|error| match error.kind() {
-                novarocks_connector_types::ConnectorErrorKind::CorruptData => {
-                    StatisticsResolutionFailure::CorruptEvidence(error.to_string())
-                }
-                _ => StatisticsResolutionFailure::Connector(error),
-            })?;
+            .map_err(StatisticsResolutionFailure::Connector)?;
         self.retain_evidence(table, key, evidence)
     }
 

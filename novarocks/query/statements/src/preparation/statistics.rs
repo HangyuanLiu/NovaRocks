@@ -22,9 +22,11 @@ use super::unified_statistics::{
     ResolvedStatisticsTable, StatisticsResolutionFailure, UnifiedStatisticsResolver,
 };
 
-use crate::preparation::bindings::{QueryTableBinding, QueryTableBindingAdmission};
-use novarocks_connector_types::StatisticsMetricRequest;
-use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
+use crate::preparation::bindings::{
+    CatalogResolutionError, QueryTableBinding, QueryTableBindingAdmission,
+};
+use novarocks_connector_types::{ConnectorErrorKind, StatisticsMetricRequest};
+use novarocks_sql::compiler::{SqlCompileError, StatisticsFact, StatisticsNeed};
 use novarocks_sql::planning::catalog::materialization_statistics_facts;
 use novarocks_sql::planning::dml::{
     DmlStatisticsEvidence, DmlStatisticsFailure, DmlStatisticsSnapshot,
@@ -189,7 +191,7 @@ pub async fn resolve_statistics_need_async(
     bindings: &BindingScope<impl CatalogBindings, impl Default>,
     need: &StatisticsNeed,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<StatisticsFact, String> {
+) -> Result<StatisticsFact, SqlCompileError> {
     let binding_id = need.binding();
     let mut estimate = None;
     let evidence = match bindings.binding(binding_id) {
@@ -204,7 +206,9 @@ pub async fn resolve_statistics_need_async(
                     .metadata()
                     .statement_estimate(original, connector_context)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| {
+                        CatalogResolutionError::from_connector(error).into_compile()
+                    })?;
             }
             let facts = materialization_statistics_facts(&binding.resolved);
             project_binding_statistics_for_metrics_async(
@@ -217,7 +221,9 @@ pub async fn resolve_statistics_need_async(
                 &bindings.context_for_binding(binding_id, connector_context)?,
             )
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|failure| {
+                CatalogResolutionError::from_connector(failure.error).into_compile()
+            })?
         }
         // An unknown token is a contradiction with the exact catalog fact
         // that introduced this SQL binding. It must not become a best-effort
@@ -229,7 +235,9 @@ pub async fn resolve_statistics_need_async(
     };
     StatisticsFact::try_new(need, need.metrics().to_vec(), evidence)
         .map(|fact| fact.with_statement_estimate(estimate))
-        .map_err(|error| format!("build statistics completion fact: {error}"))
+        .map_err(|error| {
+            SqlCompileError::Compilation(format!("build statistics completion fact: {error}"))
+        })
 }
 
 pub async fn project_binding_statistics_for_metrics_async(
@@ -327,6 +335,7 @@ pub async fn project_binding_statistics_for_metrics_async(
             reason: "Table statistics are disabled for this catalog".to_owned(),
         });
     }
+    let display = metrics.is_display();
     let evidence = match resolver
         .resolve_async(
             &table,
@@ -337,22 +346,23 @@ pub async fn project_binding_statistics_for_metrics_async(
         .await
     {
         Ok(evidence) => evidence,
-        // A connector that cannot supply evidence remains the normal
-        // conservative path.  Only a fact that contradicts the retained
-        // binding is fatal to compilation.
+        // Missing metrics are valid evidence. A failed explicit read is a
+        // statement failure, even if an optimizer could cost without it.
         Err(StatisticsResolutionFailure::Connector(error))
-            if matches!(
-                error.kind(),
-                novarocks_connector_types::ConnectorErrorKind::Cancelled
-                    | novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded
-            ) =>
+            if display
+                || matches!(
+                    error.kind(),
+                    ConnectorErrorKind::Cancelled | ConnectorErrorKind::DeadlineExceeded
+                ) =>
         {
             return Err(StatisticsSnapshotFailure {
                 label: label.to_owned(),
                 error,
             });
         }
-        Err(StatisticsResolutionFailure::Connector(error)) => {
+        Err(StatisticsResolutionFailure::Connector(error))
+            if error.kind() != ConnectorErrorKind::CorruptData =>
+        {
             return Ok(DmlStatisticsEvidence::Missing {
                 binding: binding_id,
                 label: label.to_string(),
@@ -396,12 +406,9 @@ fn map_resolution_failure(error: StatisticsResolutionFailure) -> DmlStatisticsFa
         StatisticsResolutionFailure::DataVersionMismatch => {
             DmlStatisticsFailure::DataVersionMismatch
         }
-        StatisticsResolutionFailure::CorruptEvidence(message) => {
-            DmlStatisticsFailure::CorruptEvidence(message)
+        StatisticsResolutionFailure::Connector(error) => {
+            DmlStatisticsFailure::CorruptEvidence(error.to_string())
         }
-        StatisticsResolutionFailure::Connector(error) => DmlStatisticsFailure::CorruptEvidence(
-            format!("unexpected connector error after conservative mapping: {error}"),
-        ),
     }
 }
 

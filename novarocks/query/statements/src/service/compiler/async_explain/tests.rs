@@ -177,7 +177,7 @@ impl StatisticsFactPort for Catalog {
     async fn resolve_statistics(
         &self,
         _: &[StatisticsNeed],
-    ) -> Result<Vec<StatisticsFact>, String> {
+    ) -> Result<Vec<StatisticsFact>, SqlCompileError> {
         panic!("validation cannot request optimizer statistics")
     }
 }

@@ -60,7 +60,7 @@ pub trait StatisticsFactPort: Send + Sync {
     async fn resolve_statistics(
         &self,
         needs: &[StatisticsNeed],
-    ) -> Result<Vec<StatisticsFact>, String>;
+    ) -> Result<Vec<StatisticsFact>, SqlCompileError>;
 }
 
 /// Discovers materialized views a query might be rewritten onto.
@@ -243,8 +243,9 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                 .statistics
                 .resolve_statistics(needs)
                 .await
-                .and_then(|facts| expect_one_answer_each("statistics", needs.len(), facts))
-                .map_err(Into::into)
+                .and_then(|facts| {
+                    expect_one_answer_each("statistics", needs.len(), facts).map_err(Into::into)
+                })
                 .map(|facts| SqlFactBatch::Statistics(facts.into_boxed_slice())),
             SqlNeedBatch::MaterializedViews(needs) => self
                 .materialized_views
@@ -376,7 +377,7 @@ mod tests {
         async fn resolve_statistics(
             &self,
             _: &[StatisticsNeed],
-        ) -> Result<Vec<StatisticsFact>, String> {
+        ) -> Result<Vec<StatisticsFact>, SqlCompileError> {
             Ok(Vec::new())
         }
     }

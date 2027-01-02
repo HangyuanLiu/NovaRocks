@@ -82,7 +82,23 @@ fn selected_output(
             _ => {}
         }
     }
-    filtered_output(tree.stats.clone(), arena, work)
+    let mut result = tree.stats.clone();
+    if matches!(tree.op, Operator::PhysicalScan(_))
+        && result.filter.is_none()
+        && result.grounded_rows.value().is_some()
+    {
+        // TableScanStatsRule can estimate a missing null fraction from the
+        // reported row count and NDV. Use that estimate only on this copy of
+        // the selected scan. Filter and join costing still need to know
+        // whether the connector actually measured the fraction.
+        for column in result.column_statistics.values_mut() {
+            work.step()?;
+            if column.grounded.nulls.is_none() && column.grounded.ndv.is_some() {
+                column.grounded.nulls = column.estimated_null_fraction();
+            }
+        }
+    }
+    filtered_output(result, arena, work)
 }
 
 pub(super) fn filtered_output(

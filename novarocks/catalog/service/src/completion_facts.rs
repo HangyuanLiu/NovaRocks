@@ -403,7 +403,7 @@ impl<V: CatalogViews> StatisticsFactPort for CoordinatorStatisticsFacts<V> {
     async fn resolve_statistics(
         &self,
         needs: &[StatisticsNeed],
-    ) -> Result<Vec<StatisticsFact>, String> {
+    ) -> Result<Vec<StatisticsFact>, SqlCompileError> {
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
             #[cfg(novarocks_dev_controls)]
