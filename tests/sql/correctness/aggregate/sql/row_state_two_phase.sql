@@ -118,8 +118,9 @@ SELECT g, any_value(ROW(1, id))[1] AS one,
 FROM ${case_db}.row_exchange GROUP BY g ORDER BY g;
 
 -- query 12
--- @explain_contains=HASH AGGREGATE (SINGLE,
--- @explain_not_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (SINGLE)
+-- @explain_contains=HASH AGGREGATE (DISTINCT_GLOBAL,
+-- @explain_not_contains=HASH AGGREGATE (LOCAL
 WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule'
 SELECT max(r)[2] AS last_id
 FROM (SELECT DISTINCT ROW(1, id) AS r FROM ${case_db}.row_exchange) t;
