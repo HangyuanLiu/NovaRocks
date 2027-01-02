@@ -116,6 +116,28 @@ RESET SESSION hide_inaccessible_columns;
 
 `SET SESSION skip_redundant_sort = false` · `RESET SESSION skip_redundant_sort`
 
+### `optimize_metadata_queries`
+
+<!-- doc:session 系统 -->
+
+`boolean`，默认 `false`。打开后，如果查询只依赖分区键并且能取得全部匹配分区的键值，Hive 可以直接用分区值计算 `min`、`max`、`approx_distinct` 和去重聚合等结果。**空分区也会贡献键值。** 例如 1 月 1 日有两行，1 月 2 日的分区已经登记但没有文件。下面的查询在默认设置下得到 1 日，开启优化并命中后得到 2 日。
+
+```sql
+SELECT max(ds) FROM hive.sales.daily;
+WITH SESSION optimize_metadata_queries = true
+SELECT max(ds) FROM hive.sales.daily;
+```
+
+同时查询 `count(*)`、使用采样或按普通数据列过滤时，仍需要读文件。只获得候选分区名时也会继续扫描。可用 `EXPLAIN (TYPE DISTRIBUTED)` 检查对应的 `SCAN` 是否改为 `VALUES`。需要依据真实行判断最新日期时，请保持关闭。
+
+`SET SESSION optimize_metadata_queries = true` 修改当前会话。`RESET SESSION optimize_metadata_queries` 恢复部署默认值。
+
+### `optimizer.optimize-metadata-queries`
+
+<!-- doc:config config.properties -->
+
+在 FE 的 `config.properties` 中设置 [`optimize_metadata_queries`](#optimize_metadata_queries) 的默认值，默认 `false`，修改后重启 FE。Worker 校验该项，规划由 FE 完成。
+
 ### `optimize_top_n_ranking`
 
 <!-- doc:session 系统 -->
@@ -311,7 +333,7 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 <!-- doc:session 系统 -->
 
-`varchar`，不区分大小写。默认 `AUTOMATIC`，来源为部署。决定优化器能在多大程度上改变 FROM 中内连接的书写顺序。
+`varchar`，不区分大小写。默认 `AUTOMATIC`，来源为部署。决定优化器能在多大程度上调整连接顺序。
 
 | 取值 | 行为 |
 | --- | --- |
@@ -319,9 +341,11 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 | `ELIMINATE_CROSS_JOINS` | 只消除可以避免的笛卡尔积，其余保持书写顺序。 |
 | `AUTOMATIC` | 先消除可以避免的笛卡尔积，再按代价从全部可用顺序中选择。 |
 
-这项设置不决定哪一侧作构建输入。外连接、半连接和聚合两侧的连接分别重排。视图、派生表和只引用一次的 CTE 中的内连接，会与外面的连接一起重排。参与连接的某张表缺少行数统计时，含有它的连接保持原有顺序，不含它的下层连接仍可重排。
+在 `AUTOMATIC` 下，若 `IN`、`EXISTS`、`NOT EXISTS` 等筛选已转成普通半连接或反连接，优化器可以先筛掉一部分行，再连接其他表。匹配侧始终作为一个整体。返回布尔值的标记和需要区分 NULL 的反连接不参与这种重排。外连接和聚合两侧的连接分别重排。
 
-重排后，视图里的计算可能在连接之前执行。例如视图输出 `100 / weight`，原来会被连接淘汰的一行如果 `weight` 为 0，查询可能报除零错误。遇到时可以选用下面任一种办法：
+构建哈希表的一侧由优化器单独选择。视图、派生表和只引用一次的 CTE 中的内连接，会与外面的连接一起重排。参与连接的某张表缺少行数统计时，含有它的连接保持原有顺序，不含它的下层连接仍可重排。
+
+内连接之间重排时，视图里的计算可能在连接之前执行。例如视图输出 `100 / weight`，原来会被连接淘汰的一行如果 `weight` 为 0，查询可能报除零错误。遇到时可以选用下面任一种办法：
 
 - 用 `TRY` 或 `TRY_CAST` 包住可能失败的计算。
 - 在视图里先过滤坏数据，如 `WHERE weight <> 0`。条件只用同一张表的列，并且自身不会报错。
@@ -333,7 +357,7 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 <!-- doc:session 系统 -->
 
-`integer`，2 到 62。默认 `8`，来源为部署。限定一次重排最多包含多少个连接，8 个连接即 9 张表。更大的查询照常执行，分段重排，跨段的顺序不会尝试。调大后规划时间可能快速增长，事实表连接很多维表，或者许多表用同一个键相连时尤其明显。只在 `AUTOMATIC` 下生效，不限制笛卡尔积的消除。
+`integer`，2 到 62。默认 `8`，来源为部署。限定一次重排最多包含多少个连接，8 个连接即 9 个输入。每个参与重排的半连接或反连接也占一个连接名额，整个匹配侧算一个输入。更大的查询照常执行，分段重排，跨段的顺序不会尝试。调大后规划时间可能快速增长，事实表连接很多维表，或者许多表用同一个键相连时尤其明显。只在 `AUTOMATIC` 下生效，不限制笛卡尔积的消除。
 
 `SET SESSION max_reordered_joins = 10` · `RESET SESSION max_reordered_joins`
 
@@ -353,9 +377,12 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 <!-- doc:session 系统 -->
 
-`varchar`，逗号分隔的规则名，空字符串不禁用。公开基准为 `空字符串`，来源为内置。逐条排除规则以定位计划变化。名称能写入不证明规则实际存在或命中。先留原计划并在实验后立即重置。`ChooseHashJoinBuildSide` 控制半连接、反连接和左右外连接能否改用保留侧建哈希表，禁用后只用默认的一侧。
+`varchar`，逗号分隔的规则名，空字符串不禁用。公开基准为 `空字符串`，来源为内置。逐条排除规则以定位计划变化。未知名称会报错。先留原计划并在实验后立即重置。
 
-`SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant'` · `RESET SESSION novarocks_disable_optimizer_rules`
+- `ReorderSemiAntiJoins` 控制普通半连接和反连接是否与内连接一起重排。禁用它仍允许内连接之间重排。`ReorderJoins` 只用于统计，不能填入此属性。
+- `ChooseHashJoinBuildSide` 控制半连接、反连接和左右外连接能否改用保留侧建哈希表，禁用后只用默认的一侧。
+
+`SET SESSION novarocks_disable_optimizer_rules = 'ReorderSemiAntiJoins'` · `RESET SESSION novarocks_disable_optimizer_rules`
 
 ## 改写和谓词
 
