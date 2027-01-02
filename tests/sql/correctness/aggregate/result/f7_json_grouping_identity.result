@@ -37,3 +37,89 @@ doc
 -- types	bigint	boolean
 counted	empty_items
 0	true
+
+-- query 16
+-- types	json
+j
+1
+
+-- query 17
+-- types	varchar	integer	bigint
+doc	last_id	n
+0	3070	1428
+1	3071	822
+2	3072	822
+
+-- query 18
+-- types	varchar	bigint
+doc	n
+1	822
+2	2250
+
+-- query 19
+-- types	varchar	integer	bigint
+doc	k	n
+0	0	204
+0	1	204
+0	2	204
+0	3	204
+1	0	210
+1	1	204
+1	2	198
+1	3	210
+2	0	204
+2	1	204
+2	2	210
+2	3	204
+NULL	0	150
+NULL	1	156
+NULL	2	156
+NULL	3	150
+
+-- query 20
+-- types	json
+j
+1
+
+-- query 21
+-- types	bigint
+groups
+3072
+
+-- query 22
+-- types	bigint	boolean
+n	actual_value
+3072	true
+
+-- query 23
+-- types	integer	varchar	integer	bigint
+mask	doc	k	n
+0	1	0	768
+0	1	1	768
+0	1	2	768
+0	1	3	768
+2	NULL	0	768
+2	NULL	1	768
+2	NULL	2	768
+2	NULL	3	768
+
+-- query 24
+-- types	integer	varchar	integer	bigint
+mask	doc	k	n
+0	1	0	768
+0	1	1	768
+0	1	2	768
+0	1	3	768
+3	NULL	NULL	3072
+
+-- query 25
+-- types	json
+j
+
+-- query 26
+-- types	varchar	bigint
+doc	n
+0	816
+1	822
+2	822
+NULL	612

@@ -78,3 +78,92 @@ ORDER BY doc;
 -- The original global aggregate authors its empty-input result.
 SELECT count(DISTINCT j) AS counted, array_agg(DISTINCT j) IS NULL AS empty_items
 FROM (SELECT JSON '1' AS j WHERE FALSE) t;
+
+-- query 14
+CREATE TABLE ${case_db}.json_exchange (
+    part_id INTEGER, g INTEGER, id INTEGER, n INTEGER
+) WITH (format_version = 3, partitioning = ARRAY['part_id']);
+
+-- query 15
+INSERT INTO ${case_db}.json_exchange
+SELECT p, i % 4, (p - 1) * 512 + i, IF(i % 5 = 0, NULL, i % 3)
+FROM UNNEST(sequence(1, 6)) parts(p)
+CROSS JOIN UNNEST(sequence(1, 512)) items(i);
+
+-- query 16
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT DISTINCT JSON '1' AS j FROM ${case_db}.json_exchange;
+
+-- query 17
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+-- @order_sensitive=true
+SELECT json_format(j) AS doc, max(id) AS last_id, count(*) AS n
+FROM (SELECT CAST(coalesce(n, 0) AS json) AS j, id FROM ${case_db}.json_exchange) t
+GROUP BY j ORDER BY doc;
+
+-- query 18
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+-- @order_sensitive=true
+SELECT json_format(j) AS doc, count(*) AS n
+FROM (SELECT IF(n > 1, JSON '1', JSON '2') AS j FROM ${case_db}.json_exchange) t
+GROUP BY j ORDER BY doc;
+
+-- query 19
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+-- @order_sensitive=true
+SELECT json_format(j) AS doc, k, count(*) AS n
+FROM (SELECT CAST(n AS json) AS j, coalesce(g, 0) AS k FROM ${case_db}.json_exchange) t
+GROUP BY j, k ORDER BY doc, k;
+
+-- query 20
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+SELECT JSON '1' AS j FROM ${case_db}.json_exchange
+UNION SELECT JSON '1' AS j FROM ${case_db}.json_exchange;
+
+-- query 21
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+SELECT count(*) AS groups
+FROM (SELECT CAST(ROW(id) AS json) AS j FROM ${case_db}.json_exchange GROUP BY 1) t;
+
+-- query 22
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+SELECT count(*) AS n, json_format(j) IN ('1', '1.00') AS actual_value
+FROM (SELECT IF(g = 1, JSON '1', JSON '1.00') AS j FROM ${case_db}.json_exchange) t
+GROUP BY j;
+
+-- query 23
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+-- @order_sensitive=true
+SELECT grouping(j, k) AS mask, json_format(j) AS doc, k, count(*) AS n
+FROM (SELECT JSON '1' AS j, coalesce(g, 0) AS k FROM ${case_db}.json_exchange) t
+GROUP BY GROUPING SETS ((j, k), (k)) ORDER BY mask, k;
+
+-- query 24
+-- @order_sensitive=true
+SELECT grouping(j, k) AS mask, json_format(j) AS doc, k, count(*) AS n
+FROM (SELECT JSON '1' AS j, coalesce(g, 0) AS k FROM ${case_db}.json_exchange) t
+GROUP BY GROUPING SETS ((j, k), ()) ORDER BY mask, k;
+
+-- query 25
+SELECT DISTINCT JSON '1' AS j FROM ${case_db}.json_exchange WHERE FALSE;
+
+-- query 26
+-- @order_sensitive=true
+SELECT json_format(j) AS doc, count(*) AS n FROM (SELECT json_parse(CAST(n AS varchar)) AS j FROM ${case_db}.json_exchange) t GROUP BY j ORDER BY doc;
