@@ -33,14 +33,15 @@ use novarocks_connector_types::{
     Range, TupleDomain, ValueSet,
 };
 use novarocks_scalar_types::{
-    CharacterKind, CompileCheckpoints, FunctionValueType, TemporalPrecision, TemporalType,
-    ValueKind, trino_can_coerce_scalar,
+    CompileCheckpoints, FunctionValueType, TemporalPrecision, TemporalType, ValueKind,
 };
 
 use super::completion::{ConnectorPredicateOccurrenceId, ConnectorReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, TypedExpr};
 use crate::column_id::ColumnId;
+pub(super) use crate::optimizer::scalar_expr::is_varchar;
+use crate::optimizer::scalar_expr::varchar_widening;
 use crate::planner::payload::PlanScanNode;
 
 #[derive(Clone, Copy)]
@@ -169,14 +170,6 @@ fn complete_datetime_offer(
     ))
 }
 
-pub(super) fn is_varchar(value_type: &FunctionValueType) -> bool {
-    match value_type.value_type().kind() {
-        ValueKind::String => true,
-        ValueKind::BoundedCharacter(character) => character.kind() == CharacterKind::Varchar,
-        _ => false,
-    }
-}
-
 pub(super) fn varchar_widening_source(expression: &TypedExpr) -> Option<&TypedExpr> {
     let mut input = unnest(expression);
     if !is_varchar(&input.value_type) {
@@ -185,11 +178,7 @@ pub(super) fn varchar_widening_source(expression: &TypedExpr) -> Option<&TypedEx
     while let ExprKind::Cast { expr, target, .. } = &input.kind {
         if target != input.value_type.data_type()
             || input.value_type.nullable() != expr.value_type.nullable()
-            || !is_varchar(&expr.value_type)
-            || !trino_can_coerce_scalar(
-                expr.value_type.value_type().kind(),
-                input.value_type.value_type().kind(),
-            )
+            || !varchar_widening(&expr.value_type, &input.value_type)
         {
             return None;
         }
@@ -342,11 +331,7 @@ fn endpoint_source<'a>(
             return None;
         }
         let preserving = if expected == ConnectorValueType::Varchar {
-            let from = expr.value_type.value_type().kind();
-            let to = source.value_type.value_type().kind();
-            is_varchar(&expr.value_type)
-                && is_varchar(&source.value_type)
-                && trino_can_coerce_scalar(from, to)
+            varchar_widening(&expr.value_type, &source.value_type)
         } else {
             use crate::optimizer::scalar_expr::{
                 lossless_signed_widening, nonnull_signed_literal_widening,

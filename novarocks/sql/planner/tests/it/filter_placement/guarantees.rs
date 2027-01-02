@@ -16,22 +16,30 @@
 // under the License.
 
 //! Non-nullable join keys isolate equality propagation from non-null inference.
-use super::{
-    DataType, Field, NodeKind, fixture_optimizer_settings, try_sql_source_with_optimizer_in,
-};
+use super::{DataType, NodeKind};
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_sql::compiler::SqlCompileIntent;
 
 fn scan_filters(sql: &str) -> Vec<usize> {
-    let plan = try_sql_source_with_optimizer_in(
-        installed![Value, Window, Numeric, Conversion, Text, Aggregate],
+    // A connector that accepts exact filters would erase the residuals being counted.
+    let fields = [("dt", DataType::Utf8, false), ("v", DataType::Int64, true)].map(
+        |(name, data_type, nullable)| ColumnDef {
+            name: name.into(),
+            data_type,
+            nullable,
+            write_default: None,
+            logical_type: None,
+        },
+    );
+    let plan = crate::connector_predicates::compile_with(
         sql,
-        &[
-            Field::new("dt", DataType::Utf8, false),
-            Field::new("v", DataType::Int64, true),
-        ],
-        Default::default(),
-        fixture_optimizer_settings(),
-    )
-    .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        SqlCompileIntent::Query,
+        &fields,
+        installed![Value, Window, Numeric, Conversion, Text, Aggregate],
+        true,
+        false,
+        |_| None,
+    );
     let mut counts: Vec<_> = plan
         .plan()
         .fragments()
@@ -66,4 +74,13 @@ fn one_union_branch_is_not_a_premise_for_the_other_join_input() {
         );
         assert_eq!(scan_filters(&sql), expected, "{sql}");
     }
+}
+
+#[test]
+fn a_truncating_cast_is_not_a_join_key_constraint() {
+    let sql = "SELECT w.n, b.v FROM
+             (SELECT dt, row_number() OVER (PARTITION BY dt ORDER BY v) n
+              FROM fixture.source WHERE CAST(dt AS VARCHAR(4)) = '2026') w
+             JOIN fixture.other b ON w.dt = b.dt";
+    assert_eq!(scan_filters(sql), [0, 1]);
 }

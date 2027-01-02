@@ -174,6 +174,29 @@ pub(crate) fn bool_literal(
     )
 }
 
+pub(crate) fn is_varchar(value_type: &novarocks_scalar_types::FunctionValueType) -> bool {
+    use novarocks_scalar_types::{CharacterKind, ValueKind};
+    match value_type.value_type().kind() {
+        ValueKind::String => true,
+        ValueKind::BoundedCharacter(character) => character.kind() == CharacterKind::Varchar,
+        _ => false,
+    }
+}
+
+/// A VARCHAR comparison can change string layout or widen its length
+/// bound without changing values. CHAR padding and truncation are excluded.
+pub(crate) fn varchar_widening(
+    source: &novarocks_scalar_types::FunctionValueType,
+    result: &novarocks_scalar_types::FunctionValueType,
+) -> bool {
+    is_varchar(source)
+        && is_varchar(result)
+        && novarocks_scalar_types::trino_can_coerce_scalar(
+            source.value_type().kind(),
+            result.value_type().kind(),
+        )
+}
+
 /// Observe a fixed signed widening without changing either original binding.
 /// This is the existing six total, order/NULL-preserving signed conversions;
 /// narrowing, nominal, unsigned, temporal and floating domains are excluded.

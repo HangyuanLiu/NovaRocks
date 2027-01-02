@@ -68,7 +68,7 @@ fn column(name: &str, data_type: DataType) -> ColumnDef {
     }
 }
 
-fn compile_with(
+pub(super) fn compile_with(
     sql: &str,
     intent: SqlCompileIntent,
     fields: &[ColumnDef],

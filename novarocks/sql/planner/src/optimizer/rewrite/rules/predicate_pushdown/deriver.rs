@@ -1037,7 +1037,8 @@ fn is_constraint_operand(arena: &ScalarArena, expr: ScalarId) -> bool {
 }
 
 /// Source dependency only: callers must retain the original comparison operand.
-/// Six signed widenings are total, NULL-preserving and strictly order-preserving.
+/// Both signed widening and VARCHAR layout changes keep comparison order.
+/// A derived predicate must repeat the cast on the other input.
 fn widening_source(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarId> {
     let ScalarNode::Cast { child, target, .. } = arena.node(expr) else {
         return None;
@@ -1045,8 +1046,11 @@ fn widening_source(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarId> {
     if !is_column_ref(arena, *child) || arena.data_type(expr) != target {
         return None;
     }
-    scalar_expr::lossless_signed_widening(arena.value_type(*child), arena.value_type(expr))
-        .then_some(*child)
+    let from = arena.value_type(*child);
+    let to = arena.value_type(expr);
+    (scalar_expr::lossless_signed_widening(from, to)
+        || (from.nullable() == to.nullable() && scalar_expr::varchar_widening(from, to)))
+    .then_some(*child)
 }
 
 fn same_complete_type(

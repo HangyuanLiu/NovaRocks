@@ -350,6 +350,12 @@ fn push_join_condition_predicates_opt(
         return Ok(None);
     };
 
+    // ON TRUE does not restrict either input. Pushing it as a scan
+    // predicate only adds a redundant root to every batch.
+    if scalar_expr::is_true_literal(arena, cond_id, control)? {
+        return Ok(None);
+    }
+
     let mut left_ids = collect_output_ids_opt(&left);
     let mut right_ids = collect_output_ids_opt(&right);
     left_ids.remove(&ColumnId::UNSET);
