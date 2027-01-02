@@ -234,7 +234,7 @@ impl Fixture {
             CREATE VIEW seven AS SELECT id FROM seq WHERE id = 7;
             CREATE TABLE many (id INT PRIMARY KEY);
             INSERT INTO many SELECT (a.id-1)*512+b.id FROM seq a CROSS JOIN seq b;
-            CREATE VIEW unfinished_keys AS SELECT IF(id<262144,id,IF(GET_LOCK('{db}',120),id,NULL)) AS id FROM many;
+            CREATE VIEW unfinished_keys AS SELECT id FROM many WHERE IF(id<262144,1,GET_LOCK('{db}',120))=1;
             CREATE TABLE shifts (id INT PRIMARY KEY, started DATETIME(6) NOT NULL);
             INSERT INTO shifts SELECT id, TIMESTAMP'2024-01-01 00:00:00' + INTERVAL id SECOND FROM seq;
             CREATE VIEW gate_shift AS SELECT started FROM shifts WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
@@ -657,7 +657,9 @@ impl Fixture {
         let gate = format!("JOIN east.{db}.gate_shift b ON l.started=b.started");
         for (table, joins, bindings, filtered) in [
             // One driver sees more keys than a range filter accepts and gives
-            // up. The rest of its input stays behind the lock.
+            // up. The lock guards the last row in WHERE so the view exposes
+            // the original INT key. Projecting IF(...) widens the key to BIGINT
+            // and prevents the second filter from binding to the probe column.
             (
                 "seq",
                 format!("{small} JOIN east.{db}.unfinished_keys b ON l.id=b.id"),
