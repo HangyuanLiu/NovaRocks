@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRowMutationPreparation, ConnectorTableMetadata,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::{
     CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorReadSelector,
@@ -29,6 +30,9 @@ use novarocks_connector_types::{
 };
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
 
+use novarocks_catalog::connector::schema_creation::{
+    load_coordinator_source_table_async, load_coordinator_table_async,
+};
 use novarocks_catalog::query_materializer::QueryLocalTableOverlay;
 use novarocks_catalog::resolver::ResolvedTableTarget;
 use novarocks_query::preparation::bindings::{
@@ -57,18 +61,21 @@ pub(super) async fn load_row_mutation_target(
         namespace: target.namespace.as_str().into(),
         table: target.table.as_str().into(),
     };
-    let metadata =
-        novarocks_catalog::connector::schema_creation::load_coordinator_source_table_async(
-            planning_pin.binding().metadata().as_ref(),
-            novarocks_connector_api::connector::ConnectorTableRequest {
-                table: identity.clone(),
-                resolution:
-                    novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
-                context,
-            },
-        )
-        .await
-        .map_err(project)?;
+    let request = ConnectorTableRequest {
+        table: identity.clone(),
+        resolution: ConnectorTableResolution::StrictBaseTable,
+        context,
+    };
+    let control = planning_pin.binding();
+    // Complete commands and keyed changes share the current table. File mutations
+    // also need the original snapshot inventory to bind their target reference.
+    let keyed = control.write().and_then(|write| write.keyed_dml());
+    let metadata = if keyed.is_some() {
+        load_coordinator_table_async(control.metadata().as_ref(), request).await
+    } else {
+        load_coordinator_source_table_async(control.metadata().as_ref(), request).await
+    }
+    .map_err(project)?;
     if metadata.identity != identity || metadata.table.owner() != &identity.catalog_name {
         return Err(project(ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::InvalidRequest,

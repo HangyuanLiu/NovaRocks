@@ -505,7 +505,11 @@ pub(crate) fn step_declares_no_recorded_result(meta: &QueryMeta) -> bool {
 }
 
 pub fn step_allows_missing_expected_result(step: &SqlStep) -> bool {
-    step_declares_no_recorded_result(&step.meta) || step_has_implicit_skip_result(step)
+    // The command completion is checked independently, including an explicit NULL
+    // update count. A supplied row section is still checked against the response.
+    step.meta.expect_update_count.is_some()
+        || step_declares_no_recorded_result(&step.meta)
+        || step_has_implicit_skip_result(step)
 }
 
 pub fn step_requires_recorded_result(step: &SqlStep) -> bool {
@@ -928,6 +932,16 @@ mod expected_error_code_result_classification_tests {
             sql: "SELECT 1".to_string(),
             meta,
         }
+    }
+
+    #[test]
+    fn procedure_completion_does_not_require_an_unrelated_row_section() {
+        let mut step = step_with_meta(QueryMeta::default());
+        step.sql = "CALL mysql.system.flush_metadata_cache()".to_owned();
+        assert!(step_requires_recorded_result(&step));
+        step.meta.expect_update_count = Some(crate::types::UpdateCountExpectation::NoCount);
+        assert!(!step_requires_recorded_result(&step));
+        assert!(crate::results_record::required(&step).contains(&"update_count"));
     }
 
     #[test]

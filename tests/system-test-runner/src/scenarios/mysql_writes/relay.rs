@@ -36,6 +36,7 @@ use tokio::{
 pub(super) enum Step {
     Create,
     Stage,
+    AddSinkId,
     Write,
     CreateIds,
     FillIds,
@@ -111,6 +112,7 @@ fn command(text: &[u8]) -> Option<Event> {
         "truncate table " | "truncate " => Truncate,
         "rename table " => Rename,
         "alter table " if name.contains(" rename ") => Rename,
+        "alter table " if stage && name.contains(" add column nr_sink_id") => AddSinkId,
         "alter table " => return None,
         _ if stage => DropStage,
         _ if ids => DropIds,
@@ -350,6 +352,12 @@ mod tests {
                 .step,
             Step::Stage
         );
+        assert_eq!(
+            command(b"ALTER TABLE `d`.`nr_stage_1` ADD COLUMN `nr_sink_id` BIGINT")
+                .unwrap()
+                .step,
+            Step::AddSinkId
+        );
         assert!(command(b"SELECT * FROM information_schema.tables").is_none());
     }
 
@@ -362,11 +370,16 @@ mod tests {
             ("TRUNCATE TABLE d.t", Step::Truncate),
             ("RENAME TABLE d.nr_stage_x TO d.t", Step::Rename),
             ("ALTER TABLE d.nr_stage_x RENAME TO d.t", Step::Rename),
+            (
+                "ALTER TABLE d.nr_stage_x ADD COLUMN nr_sink_id BIGINT",
+                Step::AddSinkId,
+            ),
             ("COMMIT", Step::Commit),
             ("ROLLBACK", Step::Rollback),
         ] {
             assert_eq!(command(sql.as_bytes()).unwrap().step, step);
         }
-        assert!(command(b"ALTER TABLE d.nr_stage_x ADD COLUMN nr_sink_id BIGINT").is_none());
+        assert!(command(b"ALTER TABLE d.t ADD COLUMN nr_sink_id BIGINT").is_none());
+        assert!(command(b"ALTER TABLE d.nr_stage_x ADD COLUMN payload BIGINT").is_none());
     }
 }

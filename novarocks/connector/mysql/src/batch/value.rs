@@ -120,7 +120,8 @@ impl Column {
                 return Err(Error::new(
                     Kind::Unsupported,
                     "Cannot write non-NULL values to a MySQL column mapped to VARCHAR",
-                ));
+                )
+                .with_public_failure_detail());
             }
             Encoding::UnsignedBigInt => {
                 let n = downcast::<Decimal128Array>(array)?.value(row);
