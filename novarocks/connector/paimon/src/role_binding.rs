@@ -418,14 +418,21 @@ impl PausedPaimonDeployment {
         &mut self,
         handle: &CatalogHandle,
         filesystem: &novarocks_fs::FsAccessResources,
+        runtime: tokio::runtime::Handle,
         ranges: Option<Arc<novarocks_fs::FileRangeService>>,
     ) -> Result<(), ConnectorError> {
         self.installed = self
             .storage
             .as_ref()
             .map(|config| {
-                crate::access::Installation::new(handle, config.clone(), filesystem.clone(), ranges)
-                    .map(Arc::new)
+                crate::access::Installation::new(
+                    handle,
+                    config.clone(),
+                    filesystem.clone(),
+                    runtime,
+                    ranges,
+                )
+                .map(Arc::new)
             })
             .transpose()?;
         Ok(())

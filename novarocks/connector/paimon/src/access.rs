@@ -100,6 +100,7 @@ impl Storage {
 }
 
 pub struct Installation {
+    pub(crate) runtime: tokio::runtime::Handle,
     handle: CatalogHandle,
     domain: StorageAccessDomainId,
     storage: Arc<Storage>,
@@ -126,6 +127,7 @@ impl Installation {
         handle: &CatalogHandle,
         storage: Arc<Storage>,
         resources: FsAccessResources,
+        runtime: tokio::runtime::Handle,
         ranges: Option<Arc<FileRangeService>>,
     ) -> Result<Self, ConnectorError> {
         if storage.cache && resources.disk_store().is_none() {
@@ -140,6 +142,7 @@ impl Installation {
         hash.update(handle.version().as_bytes());
         hash.update([u8::from(ranges.is_some())]);
         Ok(Self {
+            runtime,
             handle: handle.clone(),
             domain: StorageAccessDomainId::from_bytes(hash.finalize().into()),
             disk: storage.cache.then(|| DiskScope::installed(handle)),

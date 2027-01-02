@@ -53,6 +53,7 @@ enum State {
 }
 
 pub struct Source {
+    runtime: tokio::runtime::Handle,
     state: State,
     targets: DynamicFilterTargets<PaimonColumn>,
     control: ConnectorRequestContext,
@@ -89,6 +90,7 @@ impl Source {
         view.columns()?;
         let id = view.id;
         let snapshot = view.snapshot_id();
+        let runtime = install.runtime.clone();
         let request = control.clone();
         let targets = DynamicFilterTargets {
             columns: hints.partitions.clone(),
@@ -111,6 +113,7 @@ impl Source {
             })
         });
         Ok(Self::init(
+            runtime,
             control,
             id,
             snapshot,
@@ -127,6 +130,7 @@ impl Source {
         plan: Planning,
     ) -> Self {
         Self::init(
+            tokio::runtime::Handle::current(),
             control,
             id,
             snapshot,
@@ -136,6 +140,7 @@ impl Source {
     }
 
     fn init(
+        runtime: tokio::runtime::Handle,
         control: ConnectorRequestContext,
         id: [u8; 32],
         snapshot: Option<i64>,
@@ -143,6 +148,7 @@ impl Source {
         targets: DynamicFilterTargets<PaimonColumn>,
     ) -> Self {
         Self {
+            runtime,
             state,
             targets,
             control,
@@ -250,7 +256,12 @@ impl Source {
             self.state = State::Pending(start(feedback));
         }
         if let State::Pending(plan) = &mut self.state {
-            let plan = std::task::ready!(plan.as_mut().poll(cx))?;
+            // The split scheduler polls on a connector thread. Manifest reads
+            // and their deadlines need the coordinator's I/O runtime on every poll.
+            let plan = {
+                let _entered = self.runtime.enter();
+                std::task::ready!(plan.as_mut().poll(cx))?
+            };
             self.install(plan)?;
         }
         let State::Ready(units) = &mut self.state else {

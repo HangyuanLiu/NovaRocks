@@ -210,6 +210,35 @@ fn wire_contract_rejects_wrong_owner_and_credentials_and_keeps_empty_explicit() 
 }
 
 #[tokio::test]
+async fn split_planning_uses_the_coordinator_runtime_on_a_connector_thread() {
+    let expected = tokio::runtime::Handle::current().id();
+    let mut source = Source::new(
+        request(),
+        [1; 32],
+        None,
+        Box::pin(async move {
+            assert_eq!(tokio::runtime::Handle::current().id(), expected);
+            tokio::task::yield_now().await;
+            assert_eq!(tokio::runtime::Handle::current().id(), expected);
+            Ok(Plan::from_splits(None, vec![]))
+        }),
+    );
+    std::thread::spawn(move || {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        assert!(source.poll(&mut cx, 1).is_pending());
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let Poll::Ready(Ok(batch)) = source.poll(&mut cx, 1) else {
+            panic!("expected the resumed plan to finish");
+        };
+        assert!(batch.no_more_splits());
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    })
+    .join()
+    .unwrap();
+}
+
+#[tokio::test]
 async fn one_pending_plan_owns_every_split_until_delivery_or_close() {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut source = Source::new(

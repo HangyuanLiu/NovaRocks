@@ -193,7 +193,7 @@ async fn isolated_role() {
         Arc::new(ObjectStoreProviderPool::new(Default::default()).unwrap()),
         FsAccessResolver::new(),
         Arc::new(TokioFileIoRuntime::new(current.clone())),
-        Arc::new(TokioRefreshExecutor::new(current)),
+        Arc::new(TokioRefreshExecutor::new(current.clone())),
         spawner.clone(),
     );
     if cache {
@@ -217,7 +217,7 @@ async fn isolated_role() {
     let one = NonZeroUsize::MIN;
     let service = (!is_fe).then(|| FileRangeService::new(one, one, one, spawner));
     configuration
-        .install(&handle, &resources, service.clone())
+        .install(&handle, &resources, current, service.clone())
         .unwrap();
     let installation = configuration.installation().unwrap();
     if replay {

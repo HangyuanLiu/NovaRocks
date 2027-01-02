@@ -724,7 +724,7 @@ fn build_paimon_control_factory(
     let factory = match paused_paimon_catalogs(input.config) {
         Some(mut catalogs) => {
             for (handle, deployment) in &mut catalogs {
-                deployment.install(handle, input.filesystem, None)?;
+                deployment.install(handle, input.filesystem, input.runtime.clone(), None)?;
             }
             PaimonControlRoleBindingFactory::with_static_catalogs(catalogs)
         }
@@ -739,7 +739,12 @@ fn build_paimon_execution_factory(
     let factory = match paused_paimon_catalogs(input.config) {
         Some(mut catalogs) => {
             for (handle, deployment) in &mut catalogs {
-                deployment.install(handle, input.filesystem, Some(scan_io.range_service()))?;
+                deployment.install(
+                    handle,
+                    input.filesystem,
+                    input.runtime.clone(),
+                    Some(scan_io.range_service()),
+                )?;
             }
             PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs)
         }
