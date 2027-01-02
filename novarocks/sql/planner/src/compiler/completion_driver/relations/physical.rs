@@ -55,8 +55,7 @@ pub(super) fn derived(
             .unwrap_or_default(),
         );
         column_bytes.push(c.and_then(|c| {
-            if matches!(c.width, ColumnWidth::Variable { .. })
-                && c.reported_width_source.is_none()
+            if matches!(c.width, ColumnWidth::Variable { .. }) && c.reported_width_source.is_none()
             {
                 return None;
             }
