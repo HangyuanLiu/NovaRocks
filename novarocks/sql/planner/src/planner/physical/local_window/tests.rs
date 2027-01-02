@@ -413,7 +413,11 @@ fn rank_limits_use_independent_conjuncts_but_cannot_skip_a_fallible_projection()
     ] {
         let tree = plan(sql, 4, true);
         let action = windows(&tree)[0];
-        assert_eq!(action.row_number.unwrap().limit, limit, "{sql}");
+        assert_eq!(
+            action.row_number.unwrap().limit.map(NonZeroU64::get),
+            limit,
+            "{sql}"
+        );
     }
 }
 
