@@ -2,7 +2,7 @@
 
 //! Resolve against the original file. Decode each projected physical leaf
 //! once, then restore logical order and repeated assignments.
-// Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
+// Design: ADR-0504 (docs/adr/ADR-0504-reuse-scan-membership-at-file-open.md)
 mod dynamic;
 use super::*;
 use arrow_array::{ArrayRef, FixedSizeBinaryArray, Int32Array};

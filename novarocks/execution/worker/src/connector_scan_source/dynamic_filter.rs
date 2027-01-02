@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Read the membership consumers that belong to this driver's compiled scan.
-//! Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
+//! Design: ADR-0504 (docs/adr/ADR-0504-reuse-scan-membership-at-file-open.md)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
