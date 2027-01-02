@@ -66,6 +66,7 @@ impl ConnectorExecutionDistribution for Catalog {
 }
 
 pub(crate) struct Catalog {
+    pub(crate) parquet: crate::properties::parquet::Settings,
     pub(crate) recursive: bool,
     pub(crate) partitions: crate::properties::PartitionSettings,
     pub(crate) iceberg_catalog: Option<String>,
@@ -127,7 +128,11 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
                     adapter.clone(),
                     Arc::new(pages::Factory {
                         zone: config.zone,
-                        options: self.reader_options,
+                        options: {
+                            let mut options = config.parquet;
+                            options.io.coalesce_reads = self.reader_options.coalesce_reads;
+                            options
+                        },
                         storage: storage.clone(),
                         service,
                     }),
@@ -180,6 +185,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 .cloned()
                 .ok_or_else(|| invalid_definition("Missing Hive catalog policy"))?;
             let catalog = Arc::new(Catalog {
+                parquet: config.parquet,
                 file_cache: Arc::new(crate::read::DirectoryCache::new(
                     runtime,
                     config.file_cache.clone(),

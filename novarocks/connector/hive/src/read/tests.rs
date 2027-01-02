@@ -8,6 +8,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
         metadata_kind: None,
         metadata: None,
+        file_domains: Default::default(),
         path_filter: None,
         id: [5; 16],
         source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
@@ -82,12 +83,22 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     };
     let fe = role(1);
     let be = role(1);
+    let settings = crate::properties::parquet::Settings::parse(&Default::default()).unwrap();
+    let session = ConnectorSession::try_new("probe", "reader", "UTC", "en", std::time::UNIX_EPOCH)
+        .unwrap()
+        .try_with_properties(std::collections::BTreeMap::from([(
+            "parquet_use_column_index".into(),
+            novarocks_connector_types::ConnectorValue::Boolean(false),
+        )]))
+        .unwrap();
+    let execution = settings.freeze(&session).unwrap();
     let encoder = codec::Codec(fe.clone());
     let decoder = codec::Codec(be.clone());
     let id = [2; 16];
     let t = Table {
         metadata_kind: None,
         metadata: None,
+        file_domains: Default::default(),
         path_filter: None,
         id,
         source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
@@ -123,8 +134,10 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             fe.wrap_table(selected),
             fe.wrap_transaction(()),
         );
+        let relation = fe.bind_read_execution(relation, execution).unwrap();
         let wire = encoder.encode_relation_payload(&relation).unwrap();
         let r = decoder.decode_relation_payload(&wire, &Control).unwrap();
+        assert_eq!(be.read_execution(&r).unwrap(), Some(&execution));
         assert_eq!(be.table(r.table()).unwrap().keys(), keys);
         for key in keys {
             let c = encoder
@@ -172,6 +185,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             fe.wrap_table(projected),
             fe.wrap_transaction(()),
         );
+        let relation = fe.bind_read_execution(relation, execution).unwrap();
         let wire = encoder.encode_relation_payload(&relation).unwrap();
         let relation = decoder.decode_relation_payload(&wire, &Control).unwrap();
         let fields = &be.table(relation.table()).unwrap().columns;
