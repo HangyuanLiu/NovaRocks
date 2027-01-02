@@ -49,6 +49,9 @@ use text::utf8;
 fn invalid(msg: &str) -> Error {
     Error::new(ConnectorErrorKind::CorruptData, msg)
 }
+fn public_conversion_error(msg: &'static str) -> Error {
+    invalid(msg).with_public_failure_detail()
+}
 fn mismatch() -> Error {
     invalid("MySQL result does not match its column binding")
 }
@@ -96,7 +99,7 @@ fn present<'a>(row: &'a Row, i: usize, c: &BoundColumn) -> Result<Option<&'a Val
         if c.mapping.read == Conversion::ZeroDateToNull {
             return Ok(None);
         }
-        return Err(invalid("MySQL zero date cannot be converted"));
+        return Err(public_conversion_error("MySQL zero date cannot be converted"));
     }
     Ok(Some(value))
 }
@@ -172,7 +175,9 @@ fn array(
         }
         ValueKind::Temporal(ty) => match ty {
             TemporalType::Time(_) => primitive!(Int64Array,Value::Time(negative,days,h,m,s,us)=>{
-                if *negative || *days!=0 || *h>23 || *m>59 || *s>59 || *us>=1_000_000 {return Err(invalid("MySQL TIME outside time of day"));}
+                if *negative || *days!=0 || *h>23 || *m>59 || *s>59 || *us>=1_000_000 {
+                    return Err(public_conversion_error("MySQL TIME outside time of day"));
+                }
                 let picos=((i64::from(*h)*3600+i64::from(*m)*60+i64::from(*s))*1_000_000+i64::from(*us))*1_000_000;
                 TemporalValue::Time(picos).validate(*ty).map_err(|_|mismatch())?;
                 picos
