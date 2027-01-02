@@ -211,6 +211,11 @@ pub(crate) fn remote(error: Failure) -> Error {
             code,
             ..
         } => format!("MySQL connection rejected (error {code})"),
+        Failure::Rejected {
+            stage: crate::Stage::Execute,
+            code,
+            ..
+        } => format!("MySQL command rejected (error {code})"),
         Failure::CertificateRejected => "MySQL connection failed (CertificateRejected)".into(),
         _ => return Error::new(kind, error.to_string()),
     };

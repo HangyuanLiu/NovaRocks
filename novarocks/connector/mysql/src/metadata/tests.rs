@@ -44,6 +44,20 @@ fn missing_entries_are_distinct_from_uncached_and_expire() {
     assert_eq!(cache.get(&"disabled", ttl), None);
 }
 #[test]
+fn command_rejection_reports_the_error_code_without_the_server_state() {
+    let error = remote(Failure::Rejected {
+        stage: crate::Stage::Execute,
+        code: 1062,
+        state: "private-server-state".into(),
+    });
+    assert_eq!(
+        error.public_failure_detail(),
+        Some("MySQL command rejected (error 1062)")
+    );
+    assert!(error.message().contains("private-server-state"));
+}
+
+#[test]
 fn access_denial_and_transient_failures_are_not_absence() {
     let rejected = |stage| {
         remote(Failure::Rejected {
