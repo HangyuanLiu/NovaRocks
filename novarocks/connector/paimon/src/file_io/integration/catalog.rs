@@ -31,7 +31,7 @@ fn schema(id: i64, name: &str, created: i64) -> String {
         "version":3,"id":id,"fields":[{"id":0,"name":"id","type":"INT"},
             {"id":1,"name":name,"type":"STRING"}],
         "highestFieldId":1,"partitionKeys":[],"primaryKeys":[],
-        "options":{"file.format":"parquet"},"comment":null,"timeMillis":created
+        "options":{"file.format":"parquet","owner":"spark"},"comment":null,"timeMillis":created
     })
     .to_string()
 }
@@ -154,6 +154,10 @@ async fn managed_catalog_rebinds_an_empty_or_renamed_statement_input_without_io(
         },
         installation: Some(installation(&endpoint, false)),
     };
+    assert_eq!(
+        catalog.connector_metadata_cpu_author(),
+        Some((catalog.key.clone(), std::any::TypeId::of::<Catalog>()))
+    );
     let stage = AtomicUsize::new(0);
     let count = AtomicUsize::new(0);
     let server = async {

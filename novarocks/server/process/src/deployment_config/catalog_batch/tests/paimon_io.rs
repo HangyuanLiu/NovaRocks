@@ -39,8 +39,12 @@ pub(super) fn store() -> BTreeMap<String, String> {
     serde_json::from_slice(&fs::read(path).unwrap()).expect("read private input file")
 }
 
+// Use the smallest supported disk page and keep the object two pages long.
+const PAGE: u64 = 64 * 1024;
+const SIZE: u64 = PAGE * 2;
+
 fn data(generation: u8) -> Vec<u8> {
-    (0..16384)
+    (0..SIZE)
         .map(|i| (i as u8).wrapping_add(generation))
         .collect()
 }
@@ -189,7 +193,7 @@ async fn isolated_role() {
         Arc::new(ObjectStoreProviderPool::new(Default::default()).unwrap()),
         FsAccessResolver::new(),
         Arc::new(TokioFileIoRuntime::new(current.clone())),
-        Arc::new(TokioRefreshExecutor::new(current)),
+        Arc::new(TokioRefreshExecutor::new(current.clone())),
         spawner.clone(),
     );
     if cache {
@@ -199,7 +203,7 @@ async fn isolated_role() {
                     path: root.path().join("pages"),
                     capacity: 1048576,
                 }],
-                page_size: 8192,
+                page_size: PAGE,
                 ttl: Duration::from_secs(120),
             },
             Default::default(),
@@ -213,7 +217,7 @@ async fn isolated_role() {
     let one = NonZeroUsize::MIN;
     let service = (!is_fe).then(|| FileRangeService::new(one, one, one, spawner));
     configuration
-        .install(&handle, &resources, service.clone())
+        .install(&handle, &resources, current, service.clone())
         .unwrap();
     let installation = configuration.installation().unwrap();
     if replay {
@@ -248,7 +252,7 @@ async fn isolated_role() {
         installation.open(context, ranges).unwrap()
     };
     let io = open();
-    assert_eq!(io.size(&path).await.unwrap(), 16384);
+    assert_eq!(io.size(&path).await.unwrap(), SIZE);
     assert!(
         io.read_range(&format!("{warehouse}_backup/data"), 0..1)
             .await
@@ -257,19 +261,19 @@ async fn isolated_role() {
     if is_fe {
         assert_eq!(io.list(&warehouse).await.unwrap(), [path.as_str()]);
         assert_eq!(
-            io.read_range(&path, 0..16384).await.unwrap().as_ref(),
+            io.read_range(&path, 0..SIZE).await.unwrap().as_ref(),
             data(1)
         );
     } else if let Some(disk) = resources.disk_store() {
         assert_eq!(
-            io.read_range(&path, 8192..16384).await.unwrap().as_ref(),
-            &data(1)[8192..]
+            io.read_range(&path, PAGE..SIZE).await.unwrap().as_ref(),
+            &data(1)[PAGE as usize..]
         );
         assert_eq!(
-            io.read_range(&path, 4096..8192).await.unwrap().as_ref(),
-            &data(1)[4096..8192]
+            io.read_range(&path, PAGE / 2..PAGE).await.unwrap().as_ref(),
+            &data(1)[(PAGE / 2) as usize..PAGE as usize]
         );
-        assert_eq!(meter.snapshot(), Some(12288));
+        assert_eq!(meter.snapshot(), Some(PAGE + PAGE / 2));
         drop(io);
         tokio::time::timeout(Duration::from_secs(10), async {
             while disk.snapshot()[0].entries < 2 {
@@ -281,15 +285,15 @@ async fn isolated_role() {
         let before = disk.catalog_stats()["lake"].clone();
         let warm = open();
         assert_eq!(
-            warm.read_range(&path, 8192..16384).await.unwrap().as_ref(),
-            &data(1)[8192..]
+            warm.read_range(&path, PAGE..SIZE).await.unwrap().as_ref(),
+            &data(1)[PAGE as usize..]
         );
-        assert_eq!(meter.snapshot(), Some(20480));
+        assert_eq!(meter.snapshot(), Some(2 * PAGE + PAGE / 2));
         let after = disk.catalog_stats()["lake"].clone();
         assert!(after.hits > before.hits);
         assert_eq!(
             after.bytes_read_from_cache - before.bytes_read_from_cache,
-            8192
+            PAGE
         );
         assert_eq!(after.bytes_read_externally, before.bytes_read_externally);
         fs::write(signal.join("replace"), []).unwrap();
@@ -301,18 +305,14 @@ async fn isolated_role() {
         .await
         .unwrap();
         assert_eq!(
-            open()
-                .read_range(&path, 8192..16384)
-                .await
-                .unwrap()
-                .as_ref(),
-            &data(2)[8192..]
+            open().read_range(&path, PAGE..SIZE).await.unwrap().as_ref(),
+            &data(2)[PAGE as usize..]
         );
         disk.stop();
     } else {
         assert_eq!(
-            io.read_range(&path, 8192..16384).await.unwrap().as_ref(),
-            &data(2)[8192..]
+            io.read_range(&path, PAGE..SIZE).await.unwrap().as_ref(),
+            &data(2)[PAGE as usize..]
         );
     }
     if let Some(service) = &service {

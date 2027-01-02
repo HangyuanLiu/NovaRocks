@@ -45,7 +45,7 @@ opendal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 paimon.workspace = true
 novarocks-access-control-rules.workspace = true
 novarocks-resource-api.workspace = true

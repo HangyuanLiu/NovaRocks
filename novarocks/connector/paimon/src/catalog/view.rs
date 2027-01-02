@@ -77,7 +77,10 @@ pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
     for key in schema.options().keys() {
         if !matches!(
             key.as_str(),
+            // Spark records the table owner as metadata. Access still uses
+            // the request identity and the installed role's storage client.
             "type"
+                | "owner"
                 | "bucket"
                 | "bucket-key"
                 | "primary-key"
