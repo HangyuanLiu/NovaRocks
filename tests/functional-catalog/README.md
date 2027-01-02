@@ -120,6 +120,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/agg_variance_stddev`
 - `sql-case:aggregate/aggregate_filter_calls`
 - `sql-case:aggregate/aggregate_filter_two_phase`
+- `sql-case:aggregate/aggregate_value_types`
 - `sql-case:aggregate/array_agg_json_semantic_schema`
 - `sql-case:aggregate/avg_distinct_partition_union`
 - `sql-case:aggregate/b7a_map_grouping_identity`
@@ -2702,6 +2703,7 @@ Subquery evaluation, cardinality checks, and correlated results
 
 - `sql-case:subquery/correlated_count_expression`
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
+- `sql-case:subquery/correlated_scalar_value_types`
 - `sql-case:subquery/in_subquery_as_a_value`
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
@@ -3045,6 +3047,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/topn_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
+- `sql-case:analytic/window_aggregate_value_types`
 - `sql-case:analytic/window_result_domain_handoff`
 
 **SQL secondary**

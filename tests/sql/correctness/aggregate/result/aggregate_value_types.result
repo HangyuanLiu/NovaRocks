@@ -1,0 +1,91 @@
+-- query 1
+-- types	integer	integer	integer	integer	uuid	ipaddress
+max_uuid	min_uuid	max_ip	min_ip	first_uuid	first_ip
+2	1	2	1	ff000000-0000-0000-0000-000000000000	2001:db8::1
+
+-- query 2
+-- types	integer	integer	integer	integer	integer	integer
+padded	control	max_finite	min_finite	min_row	max_array
+1	2	1	1	1	1
+
+-- query 3
+-- types	integer	integer	varchar	varchar	varchar	bigint
+longest	shortest	empty_value	second_value	third_value	unique_count
+4	1		FF	FF00	4
+
+-- query 4
+-- types	integer	integer	timestamp(7)	timestamp(7)	timestamp(7)	timestamp(7)	timestamp(7)
+latest	earliest	payload	minimum_value	maximum_value	later_value	first_value
+2	1	2024-01-01 00:00:00.0000002	2024-01-01 00:00:00.0000001	2024-01-01 00:00:00.0000002	2024-01-01 00:00:00.0000002	2024-01-01 00:00:00.0000001
+
+-- query 5
+-- types	integer	integer	timestamp(9)	timestamp(9)	timestamp(9)	timestamp(9)	timestamp(9)
+latest	earliest	payload	minimum_value	maximum_value	later_value	first_value
+2	1	2024-01-01 00:00:00.000000002	2024-01-01 00:00:00.000000001	2024-01-01 00:00:00.000000002	2024-01-01 00:00:00.000000002	2024-01-01 00:00:00.000000001
+
+-- query 6
+-- types	integer	integer	timestamp(12)	timestamp(12)	timestamp(12)	timestamp(12)	timestamp(12)
+latest	earliest	payload	minimum_value	maximum_value	later_value	first_value
+2	1	2024-01-01 00:00:00.000000000002	2024-01-01 00:00:00.000000000001	2024-01-01 00:00:00.000000000002	2024-01-01 00:00:00.000000000002	2024-01-01 00:00:00.000000000001
+
+-- query 7
+-- types	integer	integer	time(0) with time zone	timestamp(0) with time zone	timestamp(0) with time zone	time(0) with time zone	time(0) with time zone	timestamp(0) with time zone
+latest	earliest	clock_value	instant_value	last_ts	first_t	ordered_clock	second_value
+2	1	02:00:00+00:00	2024-01-01 10:00:00 Asia/Tokyo	2024-01-01 02:00:00 UTC	10:00:00+09:00	10:00:00+09:00	2024-01-01 02:00:00 UTC
+
+-- query 8
+-- types	integer	integer	time(3) with time zone	timestamp(3) with time zone	timestamp(3) with time zone	time(3) with time zone	time(3) with time zone	timestamp(3) with time zone
+latest	earliest	clock_value	instant_value	last_ts	first_t	ordered_clock	second_value
+2	1	02:00:00.001+00:00	2024-01-01 10:00:00.001 Asia/Tokyo	2024-01-01 02:00:00.001 UTC	10:00:00.001+09:00	10:00:00.001+09:00	2024-01-01 02:00:00.001 UTC
+
+-- query 9
+-- types	integer	integer	time(6) with time zone	timestamp(6) with time zone	timestamp(6) with time zone	time(6) with time zone	time(6) with time zone	timestamp(6) with time zone
+latest	earliest	clock_value	instant_value	last_ts	first_t	ordered_clock	second_value
+2	1	02:00:00.000001+00:00	2024-01-01 10:00:00.000001 Asia/Tokyo	2024-01-01 02:00:00.000001 UTC	10:00:00.000001+09:00	10:00:00.000001+09:00	2024-01-01 02:00:00.000001 UTC
+
+-- query 10
+-- types	integer	integer	time(9) with time zone	timestamp(9) with time zone	timestamp(9) with time zone	time(9) with time zone	time(9) with time zone	timestamp(9) with time zone
+latest	earliest	clock_value	instant_value	last_ts	first_t	ordered_clock	second_value
+2	1	02:00:00.000000001+00:00	2024-01-01 10:00:00.000000001 Asia/Tokyo	2024-01-01 02:00:00.000000001 UTC	10:00:00.000000001+09:00	10:00:00.000000001+09:00	2024-01-01 02:00:00.000000001 UTC
+
+-- query 11
+-- types	integer	integer	time(12) with time zone	timestamp(12) with time zone	timestamp(12) with time zone	time(12) with time zone	time(12) with time zone	timestamp(12) with time zone
+latest	earliest	clock_value	instant_value	last_ts	first_t	ordered_clock	second_value
+2	1	02:00:00.000000000001+00:00	2024-01-01 10:00:00.000000000001 Asia/Tokyo	2024-01-01 02:00:00.000000000001 UTC	10:00:00.000000000001+09:00	10:00:00.000000000001+09:00	2024-01-01 02:00:00.000000000001 UTC
+
+-- query 12
+-- types	bigint	bigint	bigint
+both_values	distinct_instants	offsets
+2	1	2
+
+-- query 13
+-- types	integer	timestamp(9) with time zone	timestamp(9) with time zone	integer	timestamp(9) with time zone	timestamp(9) with time zone	integer	timestamp(9) with time zone	timestamp(9) with time zone	timestamp(9) with time zone	bigint
+g	first_value	last_value	maximum_id	largest	smallest	minimum_id	representative	filtered_top	filtered_element	unique_count
+0	2024-01-01 02:00:00.000000002 UTC	NULL	2	2024-01-01 02:00:00.000000002 UTC	2024-01-01 02:00:00.000000002 UTC	2	2024-01-01 02:00:00.000000002 UTC	2024-01-01 02:00:00.000000002 UTC	NULL	2
+1	2024-01-01 10:00:00.000000001 Asia/Tokyo	2024-01-01 03:00:00.000000003 UTC	3	2024-01-01 03:00:00.000000003 UTC	2024-01-01 10:00:00.000000001 Asia/Tokyo	1	2024-01-01 10:00:00.000000001 Asia/Tokyo	2024-01-01 10:00:00.000000001 Asia/Tokyo	2024-01-01 03:00:00.000000003 UTC	2
+
+-- query 14
+-- types	integer	integer	timestamp(9) with time zone	timestamp(9) with time zone	timestamp(9) with time zone	timestamp(9) with time zone	timestamp(9) with time zone
+row_id	array_id	row_value	array_value	map_value	first_ts	second_ts
+3	1	2024-01-01 03:00:00.000000003 UTC	2024-01-01 10:00:00.000000001 Asia/Tokyo	2024-01-01 03:00:00.000000003 UTC	2024-01-01 10:00:00.000000001 Asia/Tokyo	2024-01-01 02:00:00.000000002 UTC
+
+-- query 15
+-- types	timestamp(9) with time zone	integer	timestamp(9) with time zone	boolean	boolean	bigint
+representative	winner	payload	no_top	no_bottom	elements
+NULL	NULL	NULL	true	true	1
+
+-- query 16
+-- types	timestamp(9) with time zone	integer	timestamp(9) with time zone	boolean	boolean	bigint
+representative	winner	payload	no_top	no_bottom	elements
+NULL	NULL	NULL	true	true	NULL
+
+-- query 17
+-- types	timestamp(9) with time zone
+LATEST
+2024-01-01 02:00:00.000000002 UTC
+
+-- query 26
+-- types	varchar	timestamp(9) with time zone	bigint
+doc	ts	n
+0	2024-01-01 10:00:00.000000001 Asia/Tokyo	1536
+1	2024-01-01 02:00:00.000000002 UTC	1536

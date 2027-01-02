@@ -196,6 +196,8 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `min(T) → T`、`min(T, bigint) → array(T)`
 
+`min` 和 `max` 要求 T 可排序。ROW 的每个字段和 ARRAY 的元素也须可排序。MAP、JSON 和 COLOR 不能参与排序。
+
 单参数取最小非空值。给定 1 到 10000 的整数 n，取最小的 n 项组成升序数组，结果可能少于 n 项。[窗口写法](window-frame.md#滚动取前几名)按每一行的帧重新取 n。
 
 `SELECT element_at(min(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
@@ -206,7 +208,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `max(T) → T`、`max(T, bigint) → array(T)`
 
-单参数取最大非空值。给定 1 到 10000 的整数 n，取最大的 n 项，按降序排列，重复值也占位置。写成 `max(DISTINCT x, n)` 时，每个值在一组里只占一个位置，`min` 同理。
+单参数取最大非空值。给定 1 到 10000 的整数 n，取最大的 n 项，按降序排列，重复值也占位置。UUID 和 IPADDRESS 按无符号字节比较，CHAR 补齐到声明长度再比较。写成 `max(DISTINCT x, n)` 时，每个值在一组里只占一个位置，`min` 同理。
 
 `SELECT element_at(max(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
 
@@ -216,7 +218,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `min_by(V, K) → V`
 
-先传要带回的值，再传比较键。取最小有效键对应的值。键为 NULL 时跳过该行，获胜行的值可以是 NULL。并列时若输入次序不确定，胜出行也可能不同。
+先传要带回的值，再传比较键。`min_by` 和 `max_by` 只要求键 K [可排序](#min)，返回值 V 可以是 MAP 等类型。取最小有效键对应的值。键为 NULL 时跳过该行，获胜行的值可以是 NULL。并列时若输入次序不确定，胜出行也可能不同。
 
 `SELECT min_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"b"`。
 
@@ -226,7 +228,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `max_by(V, K) → V`
 
-返回最大有效键对应的值。窗口写法 `max_by(DISTINCT v,k)` 按[完整参数对](window-frame.md#同分时选择哪一行)去重。需要明确并列优先级时用 [稳定排序](window.md#每个地区只取一笔)。
+返回最大有效键对应的值。用带时区的时间戳作键时，按实际时刻比较。返回时间戳时，保留所选值的精度和原有时区。窗口写法 `max_by(DISTINCT v,k)` 按[完整参数对](window-frame.md#同分时选择哪一行)去重。需要明确并列优先级时用 [稳定排序](window.md#每个地区只取一笔)。
 
 `SELECT max_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"a"`。
 
@@ -236,7 +238,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `any_value(T) → T`
 
-取任意非空值，没有非空值时返回 NULL。只适合组内值相同或可接受任意值的场合。加上 DISTINCT 不改变含义，但实参类型须能判断相等。用作窗口函数时取[帧内第一个非空值](window-frame.md#滚动取前几名)。
+取任意非空值，保留输入类型，包括嵌套字段中的时间精度和时区。没有非空值时返回 NULL。只适合组内值相同或可接受任意值的场合。加上 DISTINCT 不改变含义，但实参类型须能判断相等。用作窗口函数时取[帧内第一个非空值](window-frame.md#滚动取前几名)。
 
 `SELECT any_value(x) FROM (VALUES NULL,7) t(x)` 得到 `7`。
 
@@ -351,7 +353,7 @@ FROM (VALUES 2, NULL, 3) t(x);
 
 `array_agg(T) → array(T)`
 
-按聚合内排序收集，包括空元素。全 NULL 组会形成含空项的数组，没有输入行才返回 NULL。
+收集所有输入，包括 VARBINARY 值和 NULL 元素。结果保留元素类型。需要固定次序时，在聚合内按可排序的键指定 `ORDER BY`。全 NULL 组会形成含空项的数组，没有输入行才返回 NULL。
 
 `SELECT array_join(array_agg(x ORDER BY i),',','?') FROM (VALUES (2,7),(1,NULL)) t(i,x)` 得到 `"?,7"`。
 
