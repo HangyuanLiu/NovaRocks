@@ -229,6 +229,7 @@ impl Fixture {
             CREATE VIEW clock_read AS SELECT CAST(UNIX_TIMESTAMP('2024-03-01 00:00:00') AS SIGNED) AS epoch, CAST(CONNECTION_ID() AS SIGNED) AS cid;
             CREATE TABLE seq (id INT PRIMARY KEY);
             INSERT INTO seq WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<512) SELECT i FROM n;
+            ANALYZE TABLE seq;
             CREATE VIEW gate_keys AS SELECT id FROM seq WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
             CREATE VIEW seven AS SELECT id FROM seq WHERE id = 7;
             CREATE TABLE many (id INT PRIMARY KEY);
@@ -533,7 +534,12 @@ impl Fixture {
         }
         ensure!(estimates()? == initial);
         let (_, rows) = query(actor, &format!("SHOW STATS FOR {table}"))?;
-        ensure!(rows.iter().any(|r| r[0].is_null() && r[4].is_number()));
+        // AUTOMATIC needs both the table size and the join key cardinality.
+        ensure!(
+            rows.iter().any(|r| r[0].is_null() && r[4].is_number())
+                && rows.iter().any(|r| r[0] == "id" && r[2].is_number()),
+            "Missing analyzed MySQL estimates: {rows:?}"
+        );
         ensure!(estimates()? == initial + 1);
         let off = "WITH SESSION allow_pushdown_into_connectors = false ";
         for (prefix, pushed, sent) in [("", true, "1"), (off, false, "512"), ("", true, "1")] {
