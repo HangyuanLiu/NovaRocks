@@ -211,7 +211,10 @@ async fn row_mutation_target_requests_snapshots_only_for_file_mutations() {
             request: ConnectorTableRequest,
         ) -> ConnectorTablePreparationFuture<'_> {
             assert!(self.keyed);
-            assert_eq!(request.resolution, ConnectorTableResolution::StrictBaseTable);
+            assert_eq!(
+                request.resolution,
+                ConnectorTableResolution::StrictBaseTable
+            );
             Box::pin(async {
                 Err(ConnectorError::new(
                     ConnectorErrorKind::PermissionDenied,
@@ -224,7 +227,10 @@ async fn row_mutation_target_requests_snapshots_only_for_file_mutations() {
             request: ConnectorTableRequest,
         ) -> ConnectorTablePreparationFuture<'_> {
             assert!(!self.keyed);
-            assert_eq!(request.resolution, ConnectorTableResolution::StrictBaseTable);
+            assert_eq!(
+                request.resolution,
+                ConnectorTableResolution::StrictBaseTable
+            );
             Box::pin(async {
                 Err(ConnectorError::new(
                     ConnectorErrorKind::Unavailable,
