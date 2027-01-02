@@ -95,11 +95,22 @@ pub(crate) fn check_header(
     crate::decode::header::check(columns, actual)?;
     for (bound, wire) in columns.iter().zip(actual) {
         let original = &bound.original;
-        if (!original.nullable && !wire.flags().contains(Flags::NOT_NULL_FLAG))
-            || original.characters.is_some()
-                && (original.bytes != Some(u64::from(wire.column_length()))
-                    || original.collation.as_deref()
-                        != Some(format!("mysql:{}", wire.character_set()).as_str()))
+        if !original.nullable && !wire.flags().contains(Flags::NOT_NULL_FLAG) {
+            return Err(crate::Failure::UnexpectedResult);
+        }
+        if original.characters.is_none() {
+            continue;
+        }
+        // MySQL can materialize a LONG_BLOB text expression (e.g. GROUP_CONCAT)
+        // as a smaller BLOB in the derived table. Keep the original SQL type and
+        // bound. The projected data must still fit it in the same character set.
+        let bytes = u64::from(wire.column_length());
+        let compatible_width = original.bytes.is_some_and(|bound| {
+            bytes == bound || (original.kind == "text" && bytes < bound)
+        });
+        if !compatible_width
+            || original.collation.as_deref()
+                != Some(format!("mysql:{}", wire.character_set()).as_str())
         {
             return Err(crate::Failure::UnexpectedResult);
         }
@@ -229,6 +240,31 @@ pub(crate) fn describe(c: &Column, index: usize) -> Result<ColumnFacts, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn derived_text_uses_the_original_character_set_and_byte_limit() {
+        let source = Column::new(MYSQL_TYPE_LONG_BLOB)
+            .with_name(b"order_ids")
+            .with_character_set(45)
+            .with_column_length(65536);
+        let column = describe(&source, 0)
+            .unwrap()
+            .bind(
+                crate::config::tests::parse(&[]).unwrap().types,
+                &Default::default(),
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let projected = Column::new(MYSQL_TYPE_BLOB)
+            .with_name(b"c0")
+            .with_character_set(45)
+            .with_column_length(16384);
+        let check = |c| check_header(std::slice::from_ref(&column), &[c]);
+        check(projected.clone()).unwrap();
+        assert!(check(projected.clone().with_column_length(65537)).is_err());
+        assert!(check(projected.with_character_set(255)).is_err());
+    }
+
     #[test]
     fn native_sql_preserves_label_case_and_checks_empty_result_width() {
         let c = Column::new(MYSQL_TYPE_VAR_STRING)

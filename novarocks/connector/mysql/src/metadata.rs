@@ -204,7 +204,19 @@ pub(crate) fn remote(error: Failure) -> Error {
         Failure::UnexpectedCommandResult => Kind::CorruptData,
         _ => Kind::Unavailable,
     };
-    Error::new(kind, error.to_string())
+    // The server supplies the SQL state. Keep it out of the public diagnostic.
+    let detail = match &error {
+        Failure::Rejected {
+            stage: crate::Stage::Connect,
+            code,
+            ..
+        } => format!("MySQL connection rejected (error {code})"),
+        Failure::CertificateRejected => "MySQL connection failed (CertificateRejected)".into(),
+        _ => return Error::new(kind, error.to_string()),
+    };
+    Error::new(kind, detail)
+        .with_public_failure_detail()
+        .map_message(|_| error.to_string())
 }
 fn invalid() -> Error {
     Error::new(Kind::CorruptData, "Invalid MySQL information schema row")
@@ -403,10 +415,9 @@ impl Lookup<'_> {
             .filter(|s| self.rules.public(schema, s) == name);
         let result = matches.next().ok_or_else(missing)?;
         if matches.next().is_some() {
-            return Err(Error::new(
-                Kind::InvalidRequest,
-                format!("Ambiguous MySQL identifier: {name}"),
-            ));
+            return Err(Error::new(Kind::InvalidRequest, "Ambiguous MySQL identifier")
+                .with_public_failure_detail()
+                .map_message(|reason| format!("{reason}: {name}")));
         }
         Ok(result.clone())
     }
@@ -565,10 +576,8 @@ impl Lookup<'_> {
             .collect::<anyhow::Result<Vec<_>>>()
             .map_err(|e| Error::new(Kind::CorruptData, e.to_string()))?;
         if columns.is_empty() {
-            return Err(Error::new(
-                Kind::Unsupported,
-                "Table has no supported columns",
-            ));
+            return Err(Error::new(Kind::Unsupported, "Table has no supported columns")
+                .with_public_failure_detail());
         }
         Ok(columns)
     }

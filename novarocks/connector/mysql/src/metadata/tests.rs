@@ -45,56 +45,98 @@ fn missing_entries_are_distinct_from_uncached_and_expire() {
 }
 #[test]
 fn access_denial_and_transient_failures_are_not_absence() {
-    assert_eq!(
+    let rejected = |stage| {
         remote(Failure::Rejected {
-            stage: crate::Stage::Connect,
+            stage,
             code: 1045,
-            state: "28000".into()
+            state: "private-server-state".into(),
         })
-        .kind(),
-        Kind::PermissionDenied
-    );
+    };
+    let login = rejected(crate::Stage::Connect);
+    assert_eq!(login.kind(), Kind::PermissionDenied);
     assert_eq!(
-        remote(Failure::CertificateRejected).kind(),
-        Kind::Unavailable
+        login.public_failure_detail(),
+        Some("MySQL connection rejected (error 1045)")
+    );
+    assert_eq!(rejected(crate::Stage::Read).public_failure_detail(), None);
+    let certificate = remote(Failure::CertificateRejected);
+    assert_eq!(certificate.kind(), Kind::Unavailable);
+    assert_eq!(
+        certificate.public_failure_detail(),
+        Some("MySQL connection failed (CertificateRejected)")
     );
     assert_eq!(remote(Failure::Interrupted).kind(), Kind::Unavailable);
 }
 
-#[test]
-fn login_overrides_keep_positive_and_negative_cache_entries_in_the_original_request() {
-    use novarocks_connector_types::{
-        CatalogName, CatalogVersion, ConnectorIdentity, LocalConnectorBindingEpoch, LoginOverride,
-        OperationIdentity, QueryCredentials,
-    };
-    use novarocks_resource_api::stop::StopSource;
+fn catalog(properties: &[(&str, &str)]) -> Catalog {
+    use novarocks_connector_types::{CatalogName, CatalogVersion, LocalConnectorBindingEpoch};
 
     let name = CatalogName::parse("shop").unwrap();
     let handle = CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([1; 32]));
-    let config = crate::config::tests::parse(&[
-        ("user-credential-name", "shop_user"),
-        ("password-credential-name", "shop_password"),
-        ("metadata.cache-ttl", "1m"),
-        ("metadata.cache-missing", "true"),
-    ])
-    .unwrap();
-    let catalog = Catalog::new(
-        handle.clone(),
+    Catalog::new(
+        handle,
         LocalConnectorBindingKey {
             catalog_name: name,
             incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
         },
         ConnectorControlRuntimeId::from_bytes([1; 16]),
-        Arc::new(config),
+        Arc::new(crate::config::tests::parse(properties).unwrap()),
+    )
+}
+
+fn original() -> ConnectorRequestContext {
+    use novarocks_connector_types::{ConnectorIdentity, OperationIdentity};
+    use novarocks_resource_api::stop::StopSource;
+
+    ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(60),
+        StopSource::new().view(),
+        OperationIdentity::Statement(ConnectorIdentity::new("lake", vec![]).unwrap()),
+    )
+    .unwrap()
+}
+
+// Exercise the original lookup's private name cache and column selection without remote I/O.
+#[tokio::test]
+async fn metadata_refusals_publish_only_fixed_reasons() {
+    let catalog = catalog(&[
+        ("case-insensitive-name-matching", "true"),
+        ("decimal-mapping", "STRICT"),
+    ]);
+    let context = original();
+    let lookup = catalog.operation(&context).await.unwrap();
+    lookup.cache.lock().unwrap().matching.insert(
+        Some("shop".into()),
+        Arc::from(["PrivateName".into(), "privatename".into()]),
+        catalog.config.names_ttl,
     );
-    let original = || {
-        ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(60),
-            StopSource::new().view(),
-            OperationIdentity::Statement(ConnectorIdentity::new("lake", vec![]).unwrap()),
-        )
-        .unwrap()
+    let ambiguous = lookup.resolve(Some("shop"), "privatename").await.unwrap_err();
+    assert_eq!(ambiguous.kind(), Kind::InvalidRequest);
+    assert_eq!(
+        ambiguous.public_failure_detail(),
+        Some("Ambiguous MySQL identifier")
+    );
+    let decimal = crate::config::tests::column("decimal", "decimal(40,8)");
+    let Err(ignored) = lookup.bind(&[decimal]) else {
+        panic!("strict mapping must omit the oversized decimal");
     };
+    assert_eq!(ignored.kind(), Kind::Unsupported);
+    assert_eq!(
+        ignored.public_failure_detail(),
+        Some("Table has no supported columns")
+    );
+}
+
+#[test]
+fn login_overrides_keep_positive_and_negative_cache_entries_in_the_original_request() {
+    use novarocks_connector_types::{LoginOverride, QueryCredentials};
+
+    let catalog = catalog(&[
+        ("user-credential-name", "shop_user"),
+        ("password-credential-name", "shop_password"),
+        ("metadata.cache-ttl", "1m"),
+        ("metadata.cache-missing", "true"),
+    ]);
     let ttl = catalog.config.cache.definitions;
     let object: Object = ("shop".into(), "cost".into());
     let cached = |context: &ConnectorRequestContext| {
@@ -121,7 +163,7 @@ fn login_overrides_keep_positive_and_negative_cache_entries_in_the_original_requ
             .unwrap()
             .definitions
             .insert(object.clone(), Some(Arc::from([])), ttl);
-        let selected = QueryCredentials::new(BTreeMap::from([(handle.clone(), fields)]));
+        let selected = QueryCredentials::new(BTreeMap::from([(catalog.handle.clone(), fields)]));
         let context = original().with_query_credentials(selected.clone());
         assert!(cached(&context).is_none());
         catalog
