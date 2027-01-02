@@ -803,7 +803,7 @@ impl Fixture {
         let tail = if mode == Stop::Limit { " LIMIT 1" } else { "" };
         wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
         let start = self.bytes.load(Relaxed);
-        let executions = self.data(table)?.len();
+        let before = self.data(table)?;
         let prefix = if mode == Stop::Limit {
             "WITH SESSION allow_pushdown_into_connectors = false "
         } else {
@@ -822,14 +822,19 @@ impl Fixture {
         while page.assert_success()?["stats"]["state"] == "QUEUED" {
             page = actor.get(&page.next_uri()?.context("query ended before admission")?)?;
         }
-        wait(deadline, || {
-            Ok(self
-                .batch
-                .reader_states()?
-                .rows
-                .iter()
-                .any(|r| r[1].eq_ignore_ascii_case("User lock")))
-        })?;
+        // A local LIMIT can close the stream before MySQL reaches the
+        // first blocked row. Only externally triggered stops need the lock
+        // observation. Verify the absence of a remote LIMIT below.
+        if mode != Stop::Limit {
+            wait(deadline, || {
+                Ok(self
+                    .batch
+                    .reader_states()?
+                    .rows
+                    .iter()
+                    .any(|r| r[1].eq_ignore_ascii_case("User lock")))
+            })?;
+        }
         if mode == Stop::Disconnect {
             self.cut.send_modify(|v| *v += 1);
         }
@@ -876,7 +881,16 @@ impl Fixture {
             }
         }
         wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
-        ensure!(self.data(table)?.len() == executions + 1);
+        let reads = self.new_reads(table, before)?;
+        ensure!(reads.len() == 1, "{reads:?}");
+        if mode == Stop::Limit {
+            let sql = &reads[0][1];
+            ensure!(
+                !sql.split_ascii_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("LIMIT")),
+                "{sql}"
+            );
+        }
         ensure!(
             self.bytes.load(Relaxed) - start < 512 * 131072,
             "drained blocked stream"
