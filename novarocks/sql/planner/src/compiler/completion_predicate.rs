@@ -32,9 +32,7 @@ use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES,
     Range, TupleDomain, ValueSet,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, FunctionValueType, TemporalPrecision, TemporalType, ValueKind,
-};
+use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
 
 use super::completion::{ConnectorPredicateOccurrenceId, ConnectorReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;

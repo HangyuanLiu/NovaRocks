@@ -58,12 +58,19 @@ pub(crate) fn derive_inner_join_predicates(
             .filter(|g| g.effects.can_share())
     };
     let mut equality_pairs = Vec::new();
+    let mut aligned_pairs = Vec::new();
     for group in shareable() {
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(arena, group.expr, &mut conjuncts);
         for conjunct in conjuncts {
-            if let Some(pair) = extract_column_pair_equality(arena, conjunct) {
-                equality_pairs.push(pair);
+            if let Some((left, right)) = extract_column_pair_equality(arena, conjunct) {
+                if is_column_ref(arena, left) && is_column_ref(arena, right) {
+                    equality_pairs.push((left, right));
+                } else if is_cross_side_pair(arena, left, right, left_ids, right_ids) {
+                    // Keep the comparison operands intact. A column can have
+                    // several layouts and cannot name a single transitive class.
+                    aligned_pairs.push([vec![left], vec![right]]);
+                }
             }
         }
     }
@@ -99,7 +106,7 @@ pub(crate) fn derive_inner_join_predicates(
         .collect();
 
     let mut derived = Vec::new();
-    for members in &shared_classes {
+    for members in shared_classes.iter().chain(&aligned_pairs) {
         derived.extend(derive_class_constraints(
             function_catalog,
             arena,
@@ -312,7 +319,7 @@ fn extract_column_pair_equality(
     [left, right]
         .into_iter()
         .all(|operand| {
-            is_column_ref(arena, operand)
+            (is_column_ref(arena, operand) || varchar_source(arena, operand).is_some())
                 && crate::common::binary_operator::permits_equality_substitution(
                     arena.value_type(operand),
                 )
@@ -1053,6 +1060,14 @@ fn widening_source(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarId> {
     .then_some(*child)
 }
 
+pub(super) fn varchar_source(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarId> {
+    if scalar_expr::is_varchar(arena.value_type(expr)) {
+        widening_source(arena, expr)
+    } else {
+        None
+    }
+}
+
 fn same_complete_type(
     arena: &ScalarArena,
     left: ScalarId,
@@ -1077,6 +1092,14 @@ fn transfer_comparison_operand(
     target: ScalarId,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
+    if varchar_source(arena, source).is_some() || varchar_source(arena, target).is_some() {
+        // For a comparison between different string layouts, the join
+        // already supplies the target column with the correct cast.
+        return Ok((same_column(arena, operand, source)
+            && same_complete_type(arena, operand, source, control)?
+            && same_complete_type(arena, operand, target, control)?)
+        .then_some(target));
+    }
     let Some(base) = widening_source(arena, operand) else {
         return Ok((is_column_ref(arena, operand)
             && arena.data_type(operand) == arena.data_type(target))

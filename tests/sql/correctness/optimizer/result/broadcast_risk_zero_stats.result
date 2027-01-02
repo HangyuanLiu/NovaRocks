@@ -25,11 +25,11 @@ PLAN FRAGMENT 1
     Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
   4:HASH JOIN (PARTITIONED, INNER, eq: [generate_series = k])
-      Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     5:HASH EXCHANGE
         Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     6:HASH EXCHANGE
-        Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -42,8 +42,11 @@ PLAN FRAGMENT 2
     Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   8:PROJECT [generate_series]
       Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    9:GENERATE_SERIES(1, 1000000, 1)
+    9:FILTER
         Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      predicate: 0 < generate_series
+      10:GENERATE_SERIES(1, 1000000, 1)
+          Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -52,16 +55,16 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (k)
-10:PROJECT [k]
-    Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  11:PROJECT [k]
-      Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    12:PROJECT [k]
-        Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      13:FILTER
-          Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        predicate: 0 < k
-        14:PROJECT [generate_series + 0 AS k]
-            Estimates: {rows: 100000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-          15:GENERATE_SERIES(1, 100000000, 1)
+11:PROJECT [k]
+    Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  12:PROJECT [k]
+      Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    13:PROJECT [k]
+        Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      14:PROJECT [generate_series + 0 AS k]
+          Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        15:FILTER
+            Estimates: {rows: 25000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          predicate: 0 < (generate_series + 0)
+          16:GENERATE_SERIES(1, 100000000, 1)
               Estimates: {rows: 100000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}

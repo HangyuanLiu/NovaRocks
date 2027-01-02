@@ -101,7 +101,7 @@ pub(in crate::optimizer::rewrite) fn prune_before_filters(
             crate::optimizer::operator::Operator::LogicalWindow(_)
         ) || plan.children.iter().any(has_window)
     }
-    if !ctx.is_rule_enabled("TagRequiredColumns")
+    if !pass.enables(ctx, "TagRequiredColumns")
         || (pass == PruningPass::BeforePushdown
             && (!ctx.is_rule_enabled("PruneWindowColumns") || !has_window(&plan)))
     {
@@ -118,9 +118,7 @@ pub(in crate::optimizer::rewrite) fn prune_before_filters(
         &prune_cte_produce::PruneCTEProduceColumns,
     ];
     for rule in rules {
-        if ctx.is_rule_enabled(rule.name())
-            && (rule.name() != "PruneAggregateColumns" || pass == PruningPass::MarkConsumers)
-        {
+        if pass.enables(ctx, rule.name()) {
             plan = rewrite_with_rule(plan, rule, ctx)?.0;
         }
     }

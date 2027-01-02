@@ -175,7 +175,10 @@ WHERE EXISTS (SELECT 1 FROM ${case_db}.dim d WHERE d.k = e.id)
   AND CAST(e.dt AS DATE) = DATE '2026-11-03' ORDER BY e.id;
 
 -- query 30
--- @explain_contains=predicates: e.dt = '2026-11-03'
+-- Iceberg enforces this partition constraint exactly below the semi join.
+-- @explain_contains=connector-filter scan=cr0 disposition=exact
+-- @explain_contains=column=dt ordinal=1 values=["2026-11-03","2026-11-03"] null_allowed=false exact_eligible=true sql_guarantee=exact extraction_exact=true
+-- @explain_not_contains=predicates: e.dt = '2026-11-03'
 SELECT e.id FROM ${case_db}.events e
 WHERE EXISTS (SELECT 1 FROM ${case_db}.dim d WHERE d.k = e.id)
   AND e.dt = '2026-11-03' ORDER BY e.id;

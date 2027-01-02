@@ -66,7 +66,7 @@ PLAN FRAGMENT 2
     EXCHANGE ID: 7
     PARTITION: RANDOM
   STREAM DATA SINK
-    EXCHANGE ID: 14
+    EXCHANGE ID: 13
     PARTITION: RANDOM
 9:PROJECT [k, v, payload]
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
@@ -88,12 +88,9 @@ PLAN FRAGMENT 3
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   12:FILTER
       Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    predicate: k IS NOT NULL
-    13:FILTER
-        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      predicate: 20 <= v
-      14:RANDOM EXCHANGE
-          Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    predicate: 20 <= v AND k IS NOT NULL
+    13:RANDOM EXCHANGE
+        Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
 
 -- query 12
 -- types	varchar

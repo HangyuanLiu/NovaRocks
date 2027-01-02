@@ -75,6 +75,21 @@ pub(super) enum PruningPass {
     Full,
 }
 
+impl PruningPass {
+    // ADR-0473: a discarded unmasked aggregate must never affect the
+    // comparison chosen for IN. Tagging and pruning must agree on demand.
+    pub(super) fn enables(self, ctx: &RewriteContext<'_>, rule: &str) -> bool {
+        match (self, rule) {
+            (
+                Self::MarkConsumers,
+                "TagRequiredColumns" | "PruneProjectColumns" | "PruneAggregateColumns",
+            ) => true,
+            (Self::BeforePushdown, "PruneAggregateColumns") => false,
+            _ => ctx.is_rule_enabled(rule),
+        }
+    }
+}
+
 pub(super) fn tag_with_rules(
     expr: OptExpr,
     ctx: &RewriteContext<'_>,
@@ -85,12 +100,11 @@ pub(super) fn tag_with_rules(
         expr,
         ColumnDemand {
             arena: &arena.borrow(),
-            prune_aggregates: pass != PruningPass::BeforePushdown
-                && ctx.is_rule_enabled("PruneAggregateColumns"),
+            prune_aggregates: pass.enables(ctx, "PruneAggregateColumns"),
             early: pass != PruningPass::Full,
             prune_ctes: ctx.is_rule_enabled("PruneCTEConsumeColumns")
                 && ctx.is_rule_enabled("PruneCTEProduceColumns"),
-            prune_projects: ctx.is_rule_enabled("PruneProjectColumns"),
+            prune_projects: pass.enables(ctx, "PruneProjectColumns"),
             prune_unions: ctx.is_rule_enabled("PruneUnionColumns"),
             prune_windows: ctx.is_rule_enabled("PruneWindowColumns"),
             prune_row_patterns: pass == PruningPass::Full

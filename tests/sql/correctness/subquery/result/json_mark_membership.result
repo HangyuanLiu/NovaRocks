@@ -115,6 +115,11 @@ id
 id
 0
 
+-- query 34
+-- types	bigint
+id
+0
+
 -- query 35
 -- types	bigint	bigint
 id	n

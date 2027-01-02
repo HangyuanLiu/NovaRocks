@@ -84,9 +84,8 @@ FROM json_mark_probe WHERE id = 99;
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id, ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE TRUE END)
     AND json_parse(txt) IN (SELECT JSON '1')) AS included FROM json_mark_probe WHERE id = 99;
--- The fallible conjunction stays above the mark join. Its probe reads the bad row.
--- @non_trino=SQL does not fix the order in which predicates are evaluated.
--- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+-- The outer filter removes the bad row before the JSON probe.
+-- @non_trino=Trino evaluates the division on id 99 before rejecting the NULL guard.
 SELECT id FROM json_mark_probe
 WHERE ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
     AND (1 / (99 - id) > 0 OR id = 0))

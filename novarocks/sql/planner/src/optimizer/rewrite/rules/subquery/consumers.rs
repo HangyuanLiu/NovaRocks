@@ -55,9 +55,9 @@ pub(crate) fn resolve_consumers(
     let arena = ctx.scalar_arena();
     plan = column_pruning::prune_before_filters(plan, ctx, PruningPass::MarkConsumers)?;
     plan = masks(plan, &mut arena.borrow_mut(), ctx)?;
-    if ctx.is_rule_enabled("FoldConstant") {
-        plan = rewrite_with_rule(plan, &fold_constant::FoldConstant, ctx)?.0;
-    }
+    // Uncovering a mask through a projection, grouping or another mark
+    // is part of binding IN even when optional pushdown is disabled.
+    plan = rewrite_with_rule(plan, &fold_constant::FoldConstant, ctx)?.0;
     let rules = predicate_pushdown::unary_rules();
     loop {
         // Reach the original consumer first. Converting an IN too soon
@@ -65,17 +65,19 @@ pub(crate) fn resolve_consumers(
         loop {
             let mut moved = false;
             for rule in &rules {
-                if ctx.is_rule_enabled(rule.name()) {
+                if matches!(
+                    rule.name(),
+                    "PushDownPredicateProject" | "PushDownPredicateAggregate"
+                ) || ctx.is_rule_enabled(rule.name())
+                {
                     let (next, changed) = rewrite_with_rule(plan, rule.as_ref(), ctx)?;
                     plan = next;
                     moved |= changed;
                 }
             }
-            if ctx.is_rule_enabled("PushDownPredicateJoin") {
-                let (next, crossed) = rewrite_with_rule(plan, &ThroughMark, ctx)?;
-                plan = next;
-                moved |= crossed;
-            }
+            let (next, crossed) = rewrite_with_rule(plan, &ThroughMark, ctx)?;
+            plan = next;
+            moved |= crossed;
             if !moved {
                 break;
             }

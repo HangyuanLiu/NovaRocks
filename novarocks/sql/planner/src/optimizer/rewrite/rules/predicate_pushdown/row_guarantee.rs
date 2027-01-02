@@ -36,7 +36,7 @@ use novarocks_scalar_types::{OperatorFunction, PureCompileControl};
 
 use super::super::subquery::rewrite_scalar_children;
 use super::super::utils::collect_output_ids_opt;
-use super::deriver::{column_id_of, extract_column_literal_constraint};
+use super::deriver::{column_id_of, extract_column_literal_constraint, varchar_source};
 use super::predicate_group::same_elidable_predicate;
 use super::push_through_project::{project_bindings, remap_scalar};
 use super::push_to_aggregate::{common_group_columns, group_bindings};
@@ -376,7 +376,7 @@ fn output_predicates(
     if below.is_empty() {
         return Ok(below);
     }
-    let mut names: HashMap<ScalarId, Vec<&OutputColumn>> = HashMap::new();
+    let mut names: HashMap<OutputExpression, Vec<&OutputColumn>> = HashMap::new();
     for column in output {
         if let Some(&Some(source)) = bindings.get(&column.column_id)
             && !matches!(
@@ -384,7 +384,10 @@ fn output_predicates(
                 ScalarNode::Constant(_) | ScalarNode::Literal(_)
             )
         {
-            names.entry(source).or_default().push(column);
+            names
+                .entry(output_expression(arena, source))
+                .or_default()
+                .push(column);
         }
     }
     let mut out = Vec::new();
@@ -420,8 +423,23 @@ fn output_predicates(
     Ok(out)
 }
 
+// The comparison and the set operation can select different cast modes
+// for a lossless VARCHAR widening. Match its source and complete result.
+#[derive(PartialEq, Eq, Hash)]
+enum OutputExpression {
+    Exact(ScalarId),
+    Varchar(ScalarId, novarocks_scalar_types::FunctionValueType),
+}
+
+fn output_expression(arena: &ScalarArena, root: ScalarId) -> OutputExpression {
+    match varchar_source(arena, root) {
+        Some(source) => OutputExpression::Varchar(source, arena.value_type(root).clone()),
+        None => OutputExpression::Exact(root),
+    }
+}
+
 struct OutputNames<'a> {
-    names: &'a HashMap<ScalarId, Vec<&'a OutputColumn>>,
+    names: &'a HashMap<OutputExpression, Vec<&'a OutputColumn>>,
     alias: usize,
     count: usize,
     visible: bool,
@@ -435,7 +453,7 @@ impl OutputNames<'_> {
         expr: ScalarId,
         control: &dyn PureCompileControl,
     ) -> Result<ScalarId, SqlCompileError> {
-        if let Some(columns) = self.names.get(&expr) {
+        if let Some(columns) = self.names.get(&output_expression(arena, expr)) {
             self.count = self.count.max(columns.len());
             let column = columns.get(self.alias).unwrap_or(&columns[0]);
             return arena.intern_observed(
