@@ -427,7 +427,7 @@ impl ExecutionFailure {
         }
     }
 
-    /// Render neutral facts, typed locations and explicitly public row facts.
+    /// Render neutral facts, typed locations and explicitly public diagnostics.
     /// A connector's arbitrary Display is local source material even when bounded.
     pub fn safe_detail(&self) -> novarocks_execution_types::status::SafeDetail {
         use novarocks_failure_types::FailureProjection;
@@ -528,9 +528,12 @@ impl ExecutionFailure {
                         write!(f, " representable_prefix={prefix}")?;
                     }
                 }
-                if let ExecutionFailureCause::RequiredRow(required) = self.0.cause()
-                    && let Some(detail) = required.error().public_diagnostic()
-                {
+                let detail = match self.0.cause() {
+                    ExecutionFailureCause::RequiredRow(row) => row.error().public_diagnostic(),
+                    ExecutionFailureCause::Connector(call) => call.cause().public_failure_detail(),
+                    _ => None,
+                };
+                if let Some(detail) = detail {
                     write!(f, ": {detail}")?;
                 }
                 Ok(())
@@ -991,6 +994,42 @@ mod tests {
                 .downcast_ref::<KernelFailure>()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn connector_status_keeps_the_public_reason_separate_from_private_context() {
+        use super::super::connector_failure::{ConnectorCallFailure, ConnectorOperation};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_failure_types::FailureProjection;
+
+        for (operation, kind, reason) in [
+            (
+                ConnectorOperation::ReadPage,
+                ConnectorErrorKind::CorruptData,
+                "invalid date",
+            ),
+            (
+                ConnectorOperation::AppendWriter,
+                ConnectorErrorKind::Unsupported,
+                "unsupported write",
+            ),
+        ] {
+            let source = ConnectorError::new(kind, reason);
+            for publish in [false, true] {
+                let error = if publish {
+                    source.clone().with_public_failure_detail()
+                } else {
+                    source.clone()
+                };
+                let error = error.map_message(|text| format!("private context: {text}"));
+                let failure: ExecutionFailure = ConnectorCallFailure::new(operation, error).into();
+                let fact = failure.failure_fact();
+                assert_eq!(fact, source.failure_fact());
+                let safe = failure.safe_detail_for_fact(fact);
+                assert_eq!(safe.as_str().contains(reason), publish);
+                assert!(!safe.as_str().contains("private context"));
+            }
+        }
     }
 
     #[test]

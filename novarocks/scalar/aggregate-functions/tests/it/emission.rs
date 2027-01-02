@@ -17,6 +17,7 @@
 
 //! Actual column emission and invocation lifecycle under a fallible host.
 mod distinct;
+mod state_nullability;
 
 use crate::approximate_aggregates::{prepare_bound_handle, prepare_handle};
 use crate::catalogue::builtin_engine_function_catalog;
@@ -1060,6 +1061,15 @@ fn run_batches(
     batches: &[(&[ArrayRef], &[usize], &[usize])],
     groups: usize,
 ) -> ArrayRef {
+    try_emit_batches(handle, batches, groups)
+        .unwrap_or_else(|error| panic!("{:?}: {error:?}", handle.contract().phase()))
+}
+
+fn try_emit_batches(
+    handle: &PreparedAggregateHandle,
+    batches: &[(&[ArrayRef], &[usize], &[usize])],
+    groups: usize,
+) -> Result<ArrayRef, EvaluationFailure> {
     let phase = handle.contract().phase();
     let control = Control::default();
     // Digest families also reserve their opaque heap with the host.
@@ -1109,7 +1119,6 @@ fn run_batches(
     states
         .emit_evaluation(&output, groups, &control)
         .inspect(|out| assert_aggregate(handle.contract(), out))
-        .unwrap_or_else(|error| panic!("{phase:?}: {error:?}"))
 }
 
 #[test]

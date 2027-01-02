@@ -24,7 +24,7 @@ mod value;
 use crate::{SessionOffset, Value, config::Config, connection::PreparedWrite, metadata::remote};
 use arrow_array::{Array, Int64Array, RecordBatch};
 use novarocks_connector_api::connector::{
-    ConnectorExecutionResources,
+    ConnectorExecutionResources, ConnectorOperationControl, ConnectorOperationControlView,
     write_stack::{ConnectorPendingWrite, ConnectorWriteEffects},
 };
 use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind as Kind};
@@ -139,6 +139,7 @@ pub(crate) struct Batch {
     size: NonZeroUsize,
     window: BatchWindow,
     transaction: Transaction,
+    control: ConnectorOperationControlView,
     resources: Option<ConnectorExecutionResources>,
 }
 
@@ -161,6 +162,7 @@ impl Batch {
     pub(crate) async fn open(
         config: &Config,
         login: Option<&novarocks_connector_types::LoginOverride>,
+        control: ConnectorOperationControlView,
         commands: Vec<Command>,
         batch_size: usize,
         keyed: bool,
@@ -168,6 +170,7 @@ impl Batch {
         resources: Option<ConnectorExecutionResources>,
     ) -> Result<Self, Error> {
         let size = NonZeroUsize::new(batch_size).ok_or_else(invalid)?;
+        control.check_active()?;
         let endpoint = config
             .endpoint_for(login)
             .map_err(|_| Error::new(Kind::InvalidRequest, "Invalid MySQL connection settings"))?;
@@ -197,6 +200,7 @@ impl Batch {
             size,
             window: BatchWindow::new(size),
             transaction: Transaction::default(),
+            control,
             resources,
         })
     }
@@ -243,6 +247,7 @@ impl Batch {
             let command = &self.commands[index];
             let mut work = RowWork::new(self.resources.as_ref());
             let params = command.parameters(&self.columns, batch, row, self.offset, &mut work)?;
+            self.control.check_active()?;
             let immediate = self.transaction.sending(
                 command.visibility,
                 self.resources
@@ -264,6 +269,9 @@ impl Batch {
         if let Some(resources) = &self.resources {
             resources.checkpoint()?;
         }
+        // A stop may arrive while the last EXECUTE is in flight. The page
+        // still owns the transaction and can roll back until COMMIT is sent.
+        self.control.check_active()?;
         session.commit().await.map_err(remote)?;
         self.transaction.committed();
         self.active = None;

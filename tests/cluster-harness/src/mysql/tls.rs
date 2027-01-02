@@ -57,6 +57,9 @@ impl MySqlTestTls {
     }
 
     pub(super) fn install(&self, directory: &Path, command: &mut ManagedCommand) -> Result<()> {
+        // A private umask can block the mysql UID at the bind mount itself.
+        // Allow traversal only. The workspace stays 0700 and client files stay 0600.
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o711))?;
         for (name, text) in [
             ("ca", &self.ca),
             ("cert", &self.certificate),

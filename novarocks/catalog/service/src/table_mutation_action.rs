@@ -391,7 +391,7 @@ struct Source {
     alter_guard: Option<AlterTableMvGuard>,
     reconcile: Call,
     initial_unknown: Option<Outcome>,
-    resolved: Option<ResolvedCatalogMutation>,
+    resolved: Option<Result<CompletedCatalogMutation, QueryServiceError>>,
     before_call_failure: Option<QueryServiceError>,
     ordinary_failure: Option<QueryServiceError>,
     health: Option<StatementBackendHealthFailure>,
@@ -431,17 +431,11 @@ impl Source {
             return Some(Effect::KnownCommitted);
         }
         match self.resolved.as_ref() {
-            Some(ResolvedCatalogMutation::KnownCommitted(completed)) => match completed.effect {
+            Some(Ok(completed)) => match completed.effect {
                 ExternalMutationEffect::Applied => Some(Effect::KnownCommitted),
                 ExternalMutationEffect::NoOp => None,
             },
-            Some(ResolvedCatalogMutation::KnownUncommitted { .. }) => {
-                Some(Effect::KnownUncommitted)
-            }
-            Some(
-                ResolvedCatalogMutation::CommitUnknown { .. }
-                | ResolvedCatalogMutation::ContractFailure { .. },
-            ) => Some(Effect::CommitUnknown),
+            Some(Err(error)) => error.external_effect_disposition(),
             // None means no supplied fact; it is never proof of non-commit.
             None if self.execute.possible_send() => Some(Effect::CommitUnknown),
             None => None,
@@ -588,6 +582,14 @@ impl Source {
         if self.resolved.is_some() || !self.execute.started || !self.execute.closed() {
             return;
         }
+        if let Some(outcome) = self.select_outcome() {
+            let input = self.input.as_ref().expect("original mutation request");
+            // The statement records its first failure before close. Keep that
+            // exact operation-specific error for delivery after close as well.
+            self.resolved = Some(command_result(&input.request.operation, outcome));
+        }
+    }
+    fn select_outcome(&mut self) -> Option<ResolvedCatalogMutation> {
         if let Some(error) = self.execute.guard_refusal() {
             assert!(
                 !self.execute.possible_send(),
@@ -595,23 +597,19 @@ impl Source {
             );
             self.before_call_failure
                 .get_or_insert_with(|| error.clone());
-            return;
+            return None;
         }
         if self.initial_unknown.is_none() {
             match self.execute.outcome() {
                 Ok(unknown @ Outcome::CommitUnknown { .. }) => self.initial_unknown = Some(unknown),
-                Ok(outcome) => {
-                    self.resolved = Some(resolve(outcome));
-                    return;
-                }
+                Ok(outcome) => return Some(resolve(outcome)),
                 Err(error) => {
                     // A raw failure supplies no positive non-publication
                     // evidence. Do not infer it from factory entry or text.
-                    self.resolved = Some(ResolvedCatalogMutation::ContractFailure {
+                    return Some(ResolvedCatalogMutation::ContractFailure {
                         error,
                         send_state: MutationSendState::PossiblySent,
                     });
-                    return;
                 }
             }
         }
@@ -624,14 +622,14 @@ impl Source {
                 .start_reconcile(self.input.as_ref().unwrap().clone(), evidence.clone());
         }
         if !self.reconcile.closed() {
-            return;
+            return None;
         }
         // Preserve the original one-observation policy, including its raw
         // failure and evidence when observation is negative or refuses.
-        self.resolved = Some(select_recovery(
+        Some(select_recovery(
             self.initial_unknown.as_ref().unwrap(),
             self.reconcile.outcome(),
-        ));
+        ))
     }
     fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if self.closed {
@@ -703,18 +701,9 @@ impl Source {
     }
     fn result(&mut self) -> Result<StatementActionValue, QueryServiceError> {
         assert!(self.closed, "result follows actual quiescence");
-        let primary = match self.resolved.clone() {
-            Some(resolved) => match self.input.as_ref().map(|input| &input.request.operation) {
-                Some(ConnectorCatalogMutationOperation::DropNamespace { namespace, .. }) => {
-                    crate::connector::mutation::present_drop_namespace_result(
-                        &namespace.namespace,
-                        resolved,
-                    )
-                }
-                _ => present_catalog_mutation_command_result(resolved),
-            }
-            .map(|_| StatementActionValue::Ok(StatementCommandCompletion::empty()))
-            .map_err(product_command_service_error),
+        let primary = match &self.resolved {
+            Some(Ok(_)) => Ok(StatementActionValue::Ok(StatementCommandCompletion::empty())),
+            Some(Err(error)) => Err(error.clone()),
             None => Err(self
                 .before_call_failure
                 .take()
@@ -803,17 +792,10 @@ impl GovernedStatementAction for Action {
         if source.health().is_some() {
             return Poll::Pending;
         }
-        if source.resolved.is_none() && source.before_call_failure.is_none() {
-            return Poll::Pending;
-        }
-        if let Some(error) = &source.before_call_failure {
-            owner.query_cancellation().fail(error);
-        } else if let Some(resolved) = source.resolved.clone()
-            && let Err(error) = present_catalog_mutation_command_result(resolved)
-        {
-            owner
-                .query_cancellation()
-                .fail(&product_command_service_error(error));
+        match (&source.before_call_failure, &source.resolved) {
+            (Some(error), _) | (None, Some(Err(error))) => owner.query_cancellation().fail(error),
+            (None, Some(Ok(_))) => {}
+            (None, None) => return Poll::Pending,
         }
         std::task::ready!(source.poll_closed(cx));
         self.effect = source.effect();
@@ -835,6 +817,18 @@ impl GovernedStatementResidual for Source {
         self.poll_closed(cx)
             .map(|()| Ok(ResidualDisposition::Retired))
     }
+}
+fn command_result(
+    operation: &ConnectorCatalogMutationOperation,
+    outcome: ResolvedCatalogMutation,
+) -> Result<CompletedCatalogMutation, QueryServiceError> {
+    match operation {
+        ConnectorCatalogMutationOperation::DropNamespace { namespace, .. } => {
+            crate::connector::mutation::present_drop_namespace_result(&namespace.namespace, outcome)
+        }
+        _ => present_catalog_mutation_command_result(outcome),
+    }
+    .map_err(product_command_service_error)
 }
 fn select_recovery(
     original: &Outcome,
@@ -1285,6 +1279,55 @@ mod recovery_tests {
         ));
         assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
         assert_eq!(connector.drops.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn drop_schema_selects_the_typed_failure_before_action_close() {
+        use novarocks_connector_types::{ConnectorNamespaceIdentity, DropPolicy};
+        use novarocks_failure_types::connector_reason::DDL_SCHEMA_NOT_EMPTY;
+
+        // Observe the private projection used for the statement's first failure.
+        let failure = ConnectorMutationFailure::new(
+            ConnectorMutationFailureKind::NamespaceNotEmpty,
+            "a view remains",
+        );
+        for policy in [DropPolicy::FailIfMissing, DropPolicy::NoOpIfMissing] {
+            let operation = ConnectorCatalogMutationOperation::DropNamespace {
+                namespace: ConnectorNamespaceIdentity {
+                    catalog_name: CatalogName::parse("mysql").unwrap(),
+                    namespace: "sales".into(),
+                },
+                cascade: false,
+                policy,
+            };
+            let error = command_result(
+                &operation,
+                ResolvedCatalogMutation::KnownUncommitted {
+                    failure: failure.clone(),
+                    cleanup: ExternalMutationFinalization::Complete,
+                },
+            )
+            .unwrap_err();
+            let input = error.execution_failure().unwrap();
+            assert_eq!(input.fact().reason(), DDL_SCHEMA_NOT_EMPTY);
+            assert_eq!(
+                input.detail().as_str(),
+                "Cannot drop non-empty schema 'sales'"
+            );
+            assert_eq!(
+                error.external_effect_disposition(),
+                Some(Effect::KnownUncommitted)
+            );
+            let cause = std::error::Error::source(error.failure_cause().unwrap()).unwrap();
+            let original = cause
+                .source()
+                .unwrap()
+                .downcast_ref::<novarocks_failure_types::SharedFailureCause>()
+                .unwrap();
+            assert_eq!(
+                original.downcast_ref::<ConnectorMutationFailure>(),
+                Some(&failure)
+            );
+        }
     }
     #[test]
     fn raw_error_is_not_an_uncommitted_proof_and_keeps_original_typed_cause() {
