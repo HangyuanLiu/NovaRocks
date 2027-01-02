@@ -1114,7 +1114,7 @@ fn aggregate_child_stat(ndv: f64) -> ColumnStatistic {
         grounded: GroundedColumn {
             ndv: Some(ndv),
             nulls: Some(0.),
-            bounds: None,
+            bounds: Default::default(),
         },
         min_value: 0.0,
         max_value: 1_000_000.0,
@@ -4199,7 +4199,8 @@ fn selected_scan_only_costs_residual_selectivity_and_keeps_unreported_rows_unkno
     assert_eq!(
         unknown.column_statistics[&test_col_id("amount")]
             .grounded
-            .bounds,
+            .bounds
+            .pair(),
         Some((1., 20.))
     );
 }

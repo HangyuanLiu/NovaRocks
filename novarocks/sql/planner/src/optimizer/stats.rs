@@ -1415,7 +1415,10 @@ fn values_column_statistics_scalar(
                 width: ColumnWidth::for_type(column.value_type.data_type()),
                 grounded: GroundedColumn {
                     ndv: Some(distinct.len() as f64),
-                    bounds: min.zip(max),
+                    bounds: EstimatedRange {
+                        low: min,
+                        high: max,
+                    },
                     nulls: Some(nulls as f64 / row_count),
                 },
                 confidence: Confidence::Exact,
@@ -1571,7 +1574,7 @@ fn generate_series_column_statistics(
             width: ColumnWidth::Fixed(8.),
             grounded: GroundedColumn {
                 ndv: Some(rows.max(1.)),
-                bounds: Some((start.min(end) as f64, start.max(end) as f64)),
+                bounds: EstimatedRange::new(start.min(end) as f64, start.max(end) as f64),
                 nulls: Some(0.),
             },
             confidence: Confidence::Exact,
@@ -1720,10 +1723,7 @@ fn merge_set_op_column_statistics(
                 });
                 if i > 0 {
                     grounded.ndv = grounded.ndv.zip(stat.grounded.ndv).map(|(a, b)| a + b);
-                    grounded.bounds = grounded
-                        .bounds
-                        .zip(stat.grounded.bounds)
-                        .map(|((a, b), (c, d))| (a.min(c), b.max(d)));
+                    grounded.bounds = grounded.bounds.span(stat.grounded.bounds);
                 }
             }
             nulls_fraction = if !missing_child_stat && total > 0. {
@@ -1740,7 +1740,7 @@ fn merge_set_op_column_statistics(
             if matches!(kind, SetOpKind::Intersect) {
                 for stat in &stats_for_column {
                     grounded.ndv = grounded.ndv.zip(stat.grounded.ndv).map(|(a, b)| a.min(b));
-                    grounded.bounds = grounded.bounds.or(stat.grounded.bounds);
+                    grounded.bounds = grounded.bounds.intersection(stat.grounded.bounds).ordered();
                     if stat.grounded.nulls == Some(0.) {
                         grounded.nulls = Some(0.);
                     }

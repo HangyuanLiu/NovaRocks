@@ -79,7 +79,8 @@ fn result_has_seven_typed_columns_and_a_last_summary_row() {
         data_size: None,
         ndv: Some(3.),
         null_fraction: Some(0.),
-        bounds: Some((1., 3.)),
+        low: Some(1.),
+        high: Some(3.),
     };
     use crate::api::LocalColumnKind;
     use crate::cancellation::deadlines::StatementService;

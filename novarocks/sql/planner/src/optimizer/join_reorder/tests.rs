@@ -595,7 +595,7 @@ fn ties_merge_the_same_way_in_every_order() {
         stat.base_rows = Some(base);
         stat.grounded = GroundedColumn {
             ndv,
-            bounds: Some(bounds),
+            bounds: crate::optimizer::statistics::EstimatedRange::new(bounds.0, bounds.1),
             nulls: None,
         };
         Statistics {
@@ -621,7 +621,7 @@ fn ties_merge_the_same_way_in_every_order() {
         assert_eq!((stat.min_value, stat.max_value), (10., 50.));
         assert_eq!(stat.base_rows, Some(500.));
         assert_eq!(stat.grounded.ndv, Some(30.));
-        assert_eq!(stat.grounded.bounds, Some((10., 50.)));
+        assert_eq!(stat.grounded.bounds.pair(), Some((10., 50.)));
     }
 }
 

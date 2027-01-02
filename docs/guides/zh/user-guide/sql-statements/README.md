@@ -86,7 +86,7 @@ under the License.
 
 | 语句 | 什么时候使用 |
 |---|---|
-| [SHOW STATS](show-stats.md) | 区分列统计和全表行数 |
+| [SHOW STATS](show-stats.md) | 查看表或查询的列统计和行数估计 |
 | [ANALYZE](analyze.md) | 收集并发布表统计 |
 | [EXPLAIN](explain.md) | 查看计划并保留原数据 |
 | [EXPLAIN ANALYZE](explain-analyze.md) | 运行查询并读取实际统计 |
@@ -174,7 +174,7 @@ SHOW FUNCTIONS LIKE 'count';
 SHOW SESSION LIKE 'enable_dynamic_filtering';
 ```
 
-从上到下确认可见范围、列与原始定义，再收集和查看统计。ANALYZE 会执行计算并可能写入统计，只在有写权限的测试表上运行。SHOW STATS 使用普通表名，查询和带版本的表引用不支持。SHOW CREATE 还适用于 VIEW、MATERIALIZED VIEW，不适用于 SCHEMA 或 FUNCTION。
+从上到下确认可见范围、列与原始定义，再收集和查看统计。ANALYZE 会执行计算并可能写入统计，只在有写权限的测试表上运行。SHOW STATS 接受表名或用括号包围的查询。SHOW CREATE 还适用于 VIEW、MATERIALIZED VIEW，不适用于 SCHEMA 或 FUNCTION。
 
 ## EXPLAIN 和 EXPLAIN ANALYZE
 

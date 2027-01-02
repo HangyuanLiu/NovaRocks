@@ -134,10 +134,7 @@ impl Merged {
         self.facts = GroundedColumn {
             ndv: least(mine.ndv, theirs.ndv),
             nulls: least(mine.nulls, theirs.nulls),
-            bounds: match (mine.bounds, theirs.bounds) {
-                (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))),
-                (one, other) => one.or(other),
-            },
+            bounds: mine.bounds.intersection(theirs.bounds),
         };
         self.base_rows = least(self.base_rows, other.base_rows);
         self.confidence = self.confidence.max(other.confidence);
@@ -145,7 +142,7 @@ impl Merged {
 
     fn settled(&self) -> GroundedColumn {
         GroundedColumn {
-            bounds: self.facts.bounds.filter(|(low, high)| low <= high),
+            bounds: self.facts.bounds.ordered(),
             ..self.facts
         }
     }

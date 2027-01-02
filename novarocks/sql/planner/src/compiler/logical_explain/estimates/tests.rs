@@ -137,7 +137,8 @@ fn root_evidence_is_positional_and_independent_of_reported_rows() {
     let mut column = ColumnStatistic::unknown();
     column.grounded.ndv = Some(5.);
     column.grounded.nulls = Some(0.);
-    column.grounded.bounds = Some((0., 4.));
+    column.grounded.bounds.low = Some(0.);
+    column.grounded.bounds.high = Some(4.);
     let mut root = Statistics {
         output_row_count: 1_000_000.,
         grounded_rows: GroundedRows::MissingBase,
@@ -153,9 +154,87 @@ fn root_evidence_is_positional_and_independent_of_reported_rows() {
     assert_eq!(columns[0].name, columns[1].name);
     assert_eq!(columns[0].ndv, Some(5.));
     assert_eq!(columns[0].null_fraction, Some(0.));
-    assert_eq!(columns[0].bounds, Some((0., 4.)));
+    assert_eq!(columns[0].low.zip(columns[0].high), Some((0., 4.)));
     assert_eq!(columns[1].ndv, None);
-    assert_eq!(columns[1].bounds, None);
+    assert_eq!((columns[1].low, columns[1].high), (None, None));
     assert_eq!(columns[2].name.as_ref(), "_col2");
     assert_eq!(columns[2].ndv, Some(5.));
+}
+
+#[test]
+fn one_timestamp_endpoint_does_not_limit_distinct_values() {
+    use arrow::datatypes::TimeUnit;
+    let ty = FunctionValueType::new(DataType::Timestamp(TimeUnit::Microsecond, None), true);
+    for (low, high) in [(None, Some(0.)), (Some(-86_400_000_000.), None)] {
+        let mut input = GroundedColumn {
+            ndv: Some(3.),
+            nulls: Some(0.),
+            ..Default::default()
+        };
+        input.bounds.low = low;
+        input.bounds.high = high;
+        let column = normalize(&ty, Some(3.), input);
+        assert_eq!(
+            (column.bounds.low, column.bounds.high, column.ndv),
+            (low, high, Some(3.))
+        );
+        let empty = normalize(&ty, Some(0.), input);
+        assert_eq!(
+            (empty.bounds.low, empty.bounds.high, empty.ndv, empty.nulls),
+            (None, None, Some(0.), Some(1.))
+        );
+    }
+}
+
+#[test]
+fn discrete_range_limits_and_ndv_balancing_use_only_known_metrics() {
+    let ty = FunctionValueType::new(DataType::Int32, true);
+    let mut input = GroundedColumn {
+        ndv: Some(30.),
+        nulls: Some(0.75),
+        ..Default::default()
+    };
+    input.bounds.low = Some(5.);
+    input.bounds.high = Some(12.);
+    let range = normalize(&ty, None, input);
+    assert_eq!((range.ndv, range.nulls), (Some(8.), Some(0.75)));
+    let balanced = normalize(&ty, Some(8.), input);
+    assert_eq!((balanced.ndv, balanced.nulls), (Some(5.), Some(0.375)));
+    input.ndv = None;
+    input.nulls = Some(1.);
+    assert_eq!(normalize(&ty, Some(8.), input).ndv, None);
+}
+
+#[test]
+fn a_live_zero_estimate_is_distinct_from_a_proven_empty_relation() {
+    use crate::column_id::ColumnId;
+    let outputs = [OutputColumn {
+        column_id: ColumnId(1),
+        name: "n".into(),
+        value_type: FunctionValueType::new(DataType::Int64, true),
+        is_internal: false,
+    }];
+    let project = |grounded_rows| {
+        let root = Statistics {
+            output_row_count: 1.,
+            reported_scan_rows: Some(0.),
+            grounded_rows,
+            ..Default::default()
+        };
+        SqlOutputEstimates::from_root(
+            &root,
+            &outputs,
+            &[Some("n".into())],
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+    };
+    let live = project(GroundedRows::MissingBase);
+    let empty = project(GroundedRows::Known(0.));
+    for item in [&live, &empty] {
+        assert_eq!(item.row_count, Some(0.));
+    }
+    let metrics = |c: &SqlColumnEstimates| (c.data_size, c.ndv, c.null_fraction);
+    assert_eq!(metrics(&live.columns[0]), (None, None, None));
+    assert_eq!(metrics(&empty.columns[0]), (Some(0.), Some(0.), Some(1.)));
 }

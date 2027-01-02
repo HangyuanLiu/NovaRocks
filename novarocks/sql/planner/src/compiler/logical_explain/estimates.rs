@@ -37,7 +37,8 @@ pub struct SqlColumnEstimates {
     pub data_size: Option<f64>,
     pub ndv: Option<f64>,
     pub null_fraction: Option<f64>,
-    pub bounds: Option<(f64, f64)>,
+    pub low: Option<f64>,
+    pub high: Option<f64>,
 }
 
 /// Trino normalizes discrete ranges before balancing distinct values against
@@ -51,13 +52,13 @@ fn normalize(
         return GroundedColumn {
             ndv: Some(0.),
             nulls: Some(1.),
-            bounds: None,
+            bounds: Default::default(),
         };
     }
     let Some(mut distinct) = facts.ndv else {
         return facts;
     };
-    if let Some((lo, hi)) = facts.bounds {
+    if let Some((lo, hi)) = facts.bounds.pair() {
         let width = match ty.data_type() {
             _ if lo == hi => Some(1.),
             DataType::Decimal128(_, scale) | DataType::Decimal256(_, scale) => {
@@ -130,7 +131,8 @@ impl SqlOutputEstimates {
                 data_size,
                 ndv: facts.ndv,
                 null_fraction: facts.nulls,
-                bounds: facts.bounds,
+                low: facts.bounds.low,
+                high: facts.bounds.high,
             });
         }
         work.finish()?;

@@ -336,13 +336,6 @@ impl ConnectorMetadata for Catalog {
             ))
         })
     }
-    fn statement_estimate_profile(&self) -> Result<Option<ConnectorMetadataMaintenanceIoProfile>> {
-        ConnectorMetadataMaintenanceIoProfile::from_geometry(
-            crate::read_io_geometry()?,
-            vec![novarocks_resource_api::SharedDependency::LocalHost],
-        )
-        .map(Some)
-    }
     fn statement_estimate<'a>(
         &'a self,
         table: &'a ConnectorTableMetadata,

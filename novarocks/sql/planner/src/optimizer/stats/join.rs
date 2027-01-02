@@ -415,7 +415,7 @@ fn cap_trusted_ndv(stat: &mut ColumnStatistic, rows: f64) {
 /// The part of a column's distinct values that falls inside the shared bounds.
 fn retained_ndv(facts: GroundedColumn, shared: Option<(f64, f64)>) -> Option<f64> {
     let ndv = facts.ndv?;
-    let (Some((min, max)), Some((low, high))) = (facts.bounds, shared) else {
+    let (Some((min, max)), Some((low, high))) = (facts.bounds.pair(), shared) else {
         return Some(ndv);
     };
     if low == high && min < max {
@@ -427,7 +427,10 @@ fn retained_ndv(facts: GroundedColumn, shared: Option<(f64, f64)>) -> Option<f64
 fn merged(left: GroundedColumn, right: GroundedColumn, nulls: Option<f64>) -> GroundedColumn {
     let bounds = shared_bounds(left.bounds, right.bounds);
     GroundedColumn {
-        ndv: least(retained_ndv(left, bounds), retained_ndv(right, bounds)),
+        ndv: least(
+            retained_ndv(left, bounds.pair()),
+            retained_ndv(right, bounds.pair()),
+        ),
         bounds,
         nulls,
     }

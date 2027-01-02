@@ -380,19 +380,22 @@ pub(super) fn converted_facts(
         || arena.value_type(expr).logical_type() != arena.value_type(child).logical_type()
         || (src != dst && !(src.is_numeric() && dst.is_numeric()))
     {
-        c.bounds = None;
-    } else if dst.is_integer()
-        && let Some((lo, hi)) = c.bounds
-    {
-        let (lo, hi) = (lo.round(), hi.round());
-        c.bounds = Some((lo, hi));
-        c.ndv = c.ndv.map(|n| n.min(hi - lo + 1.));
+        c.bounds = Default::default();
+    } else if dst.is_integer() {
+        c.bounds.low = c.bounds.low.map(f64::round);
+        c.bounds.high = c.bounds.high.map(f64::round);
+        if let Some((lo, hi)) = c.bounds.pair() {
+            c.ndv = c.ndv.map(|n| n.min(hi - lo + 1.));
+        }
     }
     c
 }
 
 pub(super) fn write_cost(stat: &mut ColumnStatistic, c: GroundedColumn) {
-    (stat.min_value, stat.max_value) = c.bounds.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    (stat.min_value, stat.max_value) = c
+        .bounds
+        .pair()
+        .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     stat.nulls_fraction = c.nulls.unwrap_or(0.);
     stat.nulls_estimated = c.nulls.is_some();
     if let Some(n) = c.ndv {
@@ -405,11 +408,8 @@ pub(super) fn write_cost(stat: &mut ColumnStatistic, c: GroundedColumn) {
 }
 
 /// Bounds shared by two equal columns. Disjoint inputs leave none.
-pub(super) fn shared_bounds(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
-    match (a, b) {
-        (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))).filter(|(lo, hi)| lo <= hi),
-        (one, None) | (None, one) => one,
-    }
+pub(super) fn shared_bounds(a: EstimatedRange, b: EstimatedRange) -> EstimatedRange {
+    a.intersection(b).ordered()
 }
 
 /// The smaller known value. Equality makes one side's count bound the other.
@@ -482,7 +482,7 @@ pub(super) fn publish(stats: &mut Statistics, cost: Estimate, grounded: Estimate
         if !grounded.complete {
             column.grounded = GroundedColumn::default();
         } else if grounded.ratio < 1. && !grounded.columns.contains_key(id) {
-            column.grounded.bounds = None;
+            column.grounded.bounds = Default::default();
         }
     }
     for (id, c) in cost.columns {
@@ -535,7 +535,11 @@ pub(super) fn timestamps(
             _ => return Ok(None),
         }
     }
-    let bounds = (complete && !keys.is_empty()).then_some((low, high));
+    let bounds = if complete && !keys.is_empty() {
+        EstimatedRange::new(low, high)
+    } else {
+        EstimatedRange::default()
+    };
     let ndv = keys.len().max(1) as f64;
     let nulls = nulls as f64 / rows.len() as f64;
     let mut stat = ColumnStatistic::for_type(out.value_type.data_type()).with_known_ndv(

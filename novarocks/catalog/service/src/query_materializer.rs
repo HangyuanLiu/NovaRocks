@@ -72,7 +72,7 @@ fn metadata_pin_error(error: CatalogReadFenceError) -> CatalogResolutionError {
     }
 }
 
-/// SHOW STATS and SHOW CREATE hold an initial pin before I/O. Use that
+/// SHOW CREATE holds an initial pin before I/O. Use that
 /// generation for the first lookup and return only a verified terminal pin.
 pub async fn redirected_show_pin(
     catalogs: &dyn crate::CatalogApplicationPort,

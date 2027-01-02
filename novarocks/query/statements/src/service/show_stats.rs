@@ -116,10 +116,7 @@ pub(super) fn render_local(
             column.push(&producer, row, value)?;
         }
         let kind = bound_kind(&output.value_type);
-        for (column, bound) in columns[1..]
-            .iter_mut()
-            .zip([output.bounds.map(|v| v.0), output.bounds.map(|v| v.1)])
-        {
+        for (column, bound) in columns[1..].iter_mut().zip([output.low, output.high]) {
             match kind.zip(bound) {
                 Some((kind, value)) => {
                     with_bound_text(kind, value, |text| column.push(&producer, text))

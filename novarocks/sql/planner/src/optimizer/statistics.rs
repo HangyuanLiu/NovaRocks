@@ -223,9 +223,51 @@ impl GroundedRows {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EstimatedRange {
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+}
+
+impl EstimatedRange {
+    pub fn new(low: f64, high: f64) -> Self {
+        Self {
+            low: Some(low),
+            high: Some(high),
+        }
+    }
+
+    /// Only a complete range supports interpolation or an NDV cap.
+    pub fn pair(self) -> Option<(f64, f64)> {
+        self.low.zip(self.high)
+    }
+
+    pub fn span(self, other: Self) -> Self {
+        Self {
+            low: self.low.zip(other.low).map(|(a, b)| a.min(b)),
+            high: self.high.zip(other.high).map(|(a, b)| a.max(b)),
+        }
+    }
+
+    pub fn intersection(self, other: Self) -> Self {
+        Self {
+            low: self.low.into_iter().chain(other.low).reduce(f64::max),
+            high: self.high.into_iter().chain(other.high).reduce(f64::min),
+        }
+    }
+
+    pub fn ordered(self) -> Self {
+        if self.pair().is_some_and(|(l, h)| l > h) {
+            Self::default()
+        } else {
+            self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GroundedColumn {
     pub ndv: Option<f64>,
-    pub bounds: Option<(f64, f64)>,
+    pub bounds: EstimatedRange,
     pub nulls: Option<f64>,
 }
 
@@ -707,8 +749,11 @@ impl TableStatistics {
                     }
                     _ => None,
                 };
-                stat.grounded.bounds =
-                    measured(&base_column.min_value).zip(measured(&base_column.max_value));
+                stat.grounded.bounds = EstimatedRange {
+                    low: measured(&base_column.min_value),
+                    high: measured(&base_column.max_value),
+                }
+                .ordered();
                 stat.grounded.nulls = measured(&base_column.nulls_fraction);
                 stat.grounded.ndv = measured(&base_column.ndv).filter(|v| *v >= 0.);
                 if let StatValue::Known { value, .. } = base_column.min_value {

@@ -134,7 +134,7 @@ fn close(a: f64, b: f64) {
 fn sets_and_negations_only_charge_nulls_once() {
     let c = GroundedColumn {
         ndv: Some(10.),
-        bounds: None,
+        bounds: Default::default(),
         nulls: Some(0.2),
     };
     for (rule, cost, grounded) in [
@@ -232,7 +232,7 @@ fn ranges_interpolate_after_intersection_and_use_the_strict_density_threshold() 
         ] {
             let c = GroundedColumn {
                 ndv: d,
-                bounds: Some((0., width as f64)),
+                bounds: EstimatedRange::new(0., width as f64),
                 nulls: Some(0.),
             };
             close(estimate_rule(lane, c, interval(lo, hi)).ratio, ratio);
@@ -249,7 +249,7 @@ fn mixed_union_uses_original_members_in_both_orders() {
     stat.min_value = 1.;
     stat.max_value = 4.;
     stat.grounded = GroundedColumn {
-        bounds: Some((1., 4.)),
+        bounds: EstimatedRange::new(1., 4.),
         ndv: Some(4.),
         nulls: Some(0.),
     };

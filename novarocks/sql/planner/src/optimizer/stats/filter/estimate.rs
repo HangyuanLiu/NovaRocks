@@ -31,10 +31,14 @@ impl Lane {
             Self::Grounded => c.grounded,
             Self::Cost => GroundedColumn {
                 nulls: c.estimated_null_fraction(),
-                bounds: (c.min_value.is_finite()
+                bounds: if c.min_value.is_finite()
                     && c.max_value.is_finite()
-                    && c.min_value <= c.max_value)
-                    .then_some((c.min_value, c.max_value)),
+                    && c.min_value <= c.max_value
+                {
+                    EstimatedRange::new(c.min_value, c.max_value)
+                } else {
+                    EstimatedRange::default()
+                },
                 ndv: c.trusted_ndv_value(),
             },
         }
@@ -110,7 +114,7 @@ fn singleton(c: GroundedColumn, lane: Lane, discrete: bool) -> Option<f64> {
     }
     if discrete
         && lane == Lane::Cost
-        && let Some((l, h)) = c.bounds
+        && let Some((l, h)) = c.bounds.pair()
     {
         return Some(1. / (h.floor() - l.ceil() + 1.).max(1.));
     }
@@ -129,7 +133,7 @@ fn members(
     for &x in values.values() {
         work.step()?;
         if let Some(x) = x {
-            if c.bounds.is_some_and(|(a, b)| x < a || x > b) {
+            if c.bounds.low.is_some_and(|a| x < a) || c.bounds.high.is_some_and(|b| x > b) {
                 continue;
             }
             lo = lo.min(x);
@@ -155,7 +159,9 @@ fn set_estimate(
     }
     let one = m == 1;
     let next = GroundedColumn {
-        bounds,
+        bounds: bounds
+            .map(|(l, h)| EstimatedRange::new(l, h))
+            .unwrap_or_default(),
         ndv: if one {
             Some(1.)
         } else {
@@ -211,13 +217,17 @@ fn interval(lane: Lane, t: Target, c: GroundedColumn, r: &Range, discrete: bool)
     let hi = r.high.as_ref().and_then(|x| x.point.coordinate);
     let Some((min, max)) = c
         .bounds
+        .pair()
         .filter(|_| lo.is_some() == r.low.is_some() && hi.is_some() == r.high.is_some())
     else {
         return positive(
             t,
             lane,
             c,
-            GroundedColumn { bounds: None, ..c },
+            GroundedColumn {
+                bounds: Default::default(),
+                ..c
+            },
             None,
             default,
             false,
@@ -249,7 +259,7 @@ fn interval(lane: Lane, t: Target, c: GroundedColumn, r: &Range, discrete: bool)
     };
     let next = GroundedColumn {
         ndv: c.ndv.map(|n| (n * f).max(1.)),
-        bounds: Some((low, high)),
+        bounds: EstimatedRange::new(low, high),
         nulls: Some(0.),
     };
     positive(t, lane, c, next, Some(f), default, false)

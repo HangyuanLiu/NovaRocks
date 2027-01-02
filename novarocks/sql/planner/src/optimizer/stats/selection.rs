@@ -61,7 +61,7 @@ fn column(
         && let Some(bounds) = coordinate(lo).zip(coordinate(hi))
     {
         (result.min_value, result.max_value) = bounds;
-        result.grounded.bounds = Some(bounds);
+        result.grounded.bounds = EstimatedRange::new(bounds.0, bounds.1);
     }
     if let ColumnWidth::Variable { .. } = result.width
         && let Some((bytes, rows)) = metric.data_size.zip(rows)

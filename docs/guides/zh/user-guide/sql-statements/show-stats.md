@@ -21,9 +21,7 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-区分列统计和全表行数。
-
-查询受行过滤或列掩码影响时，显示规划后的输出估计。没有估计的字段为 NULL。不要将估计值当作精确计数。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
+查看一张表或一条查询的输出估计。SHOW STATS 读取规划所需的元数据，不执行目标查询，也不更新统计。要获得准确的行数，请执行 `COUNT(*)`。
 
 在 Iceberg REST 表上执行 [drop_extended_stats](../connectors/iceberg/procedures.md#drop_extended_stats) 后，依赖扩展统计的去重值估计可能变为 NULL。仍可从数据文件得到行数、上下界等信息。按需重新 ANALYZE。
 
@@ -31,11 +29,23 @@ under the License.
 
 ```text
 SHOW STATS FOR table_name
+SHOW STATS FOR (query)
 ```
 
-只接受表目标，`FOR (SELECT …)` 返回 NOT_SUPPORTED。`column_name` 为空的行给出 `row_count`。列行给出 `data_size`、`distinct_values_count`、`nulls_fraction`、`low_value`、`high_value`。上下界以字符串显示，未知项为 NULL，统计量可能来自估计。
+表名写法与 `SHOW STATS FOR (SELECT * FROM table_name)` 等价。两种写法都检查查询所需的权限，并应用[行过滤与列掩码](../security/access.md#行过滤与列掩码)。如果目录要求分区过滤，查询中保留的每次扫描都需要满足要求。自连接的两边分别检查。
 
-`distinct_values_count` 取每列最近一次登记的值，可能早于最近的写入。行数、空值数和上下界的原始数据来自当前快照，但显示的 `nulls_fraction` 和上下界会按不同值数调整。旧值与当前数据不符时，这几项也会不准，执行 [ANALYZE](analyze.md) 更新。
+## 如何读结果
+
+每个输出列占一行，按查询中的位置排列。使用别名时，`column_name` 显示别名，同名列仍分开显示。末行只有 `row_count`，表示整个结果的估计行数，可以有小数。
+
+| 列 | 含义 |
+| --- | --- |
+| `data_size` | 估计的内容字节数 |
+| `distinct_values_count` | 估计的非空不同值数 |
+| `nulls_fraction` | 空值所占比例，范围为 0 到 1 |
+| `low_value`、`high_value` | 以字符串表示的估计下界和上界 |
+
+未知项为 NULL。例如 Hive 分区键可能有已知的不同值数和上下界，而总行数未知。Iceberg 的不同值数可能来自早于最近一次写入的统计，显示时会结合行数和取值范围调整。可执行 [ANALYZE](analyze.md) 更新。
 
 ## 示例
 
@@ -43,9 +53,10 @@ SHOW STATS FOR table_name
 
 ```sql
 SHOW STATS FOR lake.demo_shop.sales;
+SHOW STATS FOR (SELECT total AS amount FROM lake.demo_shop.sales WHERE id = 1);
 ```
 
-本例全表行数为 2，total 的空值比例为 0.5，id 上下界为 1 和 2。不要用统计信息代替要求准确的 COUNT。
+第一条显示全表行数 2，total 的空值比例为 0.5，id 上下界为 1 和 2。第二条只显示 amount 和汇总行，估计对应过滤后的查询输出。
 
 ## 相关操作
 

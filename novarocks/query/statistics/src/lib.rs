@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Explicit ANALYZE collection and SHOW STATS under the original statement.
+//! Explicit ANALYZE collection and publication under the original statement.
 pub mod analyze_property_computation;
 pub mod collection;
 pub mod decoded;

@@ -429,16 +429,6 @@ impl ConnectorMetadata for Catalog {
         })
     }
 
-    // SHOW STATS still needs the actual column set when HMS supplies no
-    // statistics. Absent estimates remain unknown.
-    fn statement_estimate_profile(&self) -> Result<Option<ConnectorMetadataMaintenanceIoProfile>> {
-        ConnectorMetadataMaintenanceIoProfile::from_geometry(
-            crate::read_io_geometry()?,
-            self.read_planning_initial_dependencies()?,
-        )
-        .map(Some)
-    }
-
     fn read_planning_initial_dependencies(&self) -> Result<Vec<SharedDependency>> {
         Ok(self
             .client

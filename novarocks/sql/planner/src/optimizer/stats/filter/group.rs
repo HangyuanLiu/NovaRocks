@@ -160,10 +160,7 @@ impl Input<'_> {
                         .min(original.ndv.unwrap_or(f64::INFINITY)),
                 )
             });
-            let bounds = l
-                .bounds
-                .zip(r.bounds)
-                .map(|((a, b), (c, d))| (a.min(c), b.max(d)));
+            let bounds = l.bounds.span(r.bounds);
             let nulls = l.nulls.zip(r.nulls).map(|(x, y)| {
                 if x == 0. && y == 0. {
                     0.
