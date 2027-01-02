@@ -936,6 +936,21 @@ fn required(name: &'static str, columns: &[&ArrayRef]) -> RequiredCall {
     }
 }
 
+pub(super) fn declared_call(
+    name: &'static str,
+    args: &[(FunctionValueType, ArrayRef)],
+    phase: AggregateKernelPhase,
+    states: Option<&[ArrayRef]>,
+) -> ArrayRef {
+    let call = RequiredCall {
+        name,
+        types: args.iter().map(|(ty, _)| ty.clone()).collect(),
+        columns: args.iter().map(|(_, column)| column.clone()).collect(),
+        distinct: false,
+    };
+    call.run(phase, states.unwrap_or(&call.columns))
+}
+
 impl RequiredCall {
     fn prepare(&self, phase: AggregateKernelPhase) -> PreparedAggregateHandle {
         self.try_prepare(phase)
