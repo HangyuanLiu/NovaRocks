@@ -138,6 +138,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/pattern_aggregation`
 - `sql-case:aggregate/pivot`
 - `sql-case:aggregate/pushdown_topn_to_preagg_result`
+- `sql-case:aggregate/row_state_two_phase`
 - `sql-case:aggregate/scalar_integer_mutation_domain`
 - `sql-case:aggregate/scalar_integer_persistent_domain`
 - `sql-case:aggregate/temporal_extrema`
@@ -2495,6 +2496,10 @@ UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior
 - `sql-case:set-op/set_union_distinct_nan_dedup`
 - `sql-case:set-op/set_union_distinct_with_null`
 - `sql-case:set-op/set_union_mixed_all_distinct_chain`
+
+**SQL secondary**
+
+- `sql-case:aggregate/f7_json_grouping_identity`
 
 ### `sort`
 
