@@ -21,7 +21,7 @@
 //! so listing, preflight and execution read the same answer.
 
 use crate::parser::CaseSourceStep;
-use crate::types::QueryMeta;
+use crate::types::{MySqlNative, QueryMeta};
 use anyhow::{Result, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,15 @@ impl StepPolicy {
         }
     }
 
+    /// Setup alone cannot verify an engine. Native readback checks its own rows.
+    pub(crate) fn verifies(sql: &str, meta: &QueryMeta, engine: Engine) -> bool {
+        match &meta.mysql_native {
+            Some(MySqlNative::Prepare) => false,
+            Some(MySqlNative::Read { .. }) => true,
+            None => !sql.is_empty() && Self::from_meta(meta).runs_on(engine),
+        }
+    }
+
     pub(crate) fn runs_on(&self, engine: Engine) -> bool {
         self.only_on.is_none_or(|only| only == engine)
     }
@@ -111,9 +120,12 @@ pub(crate) struct CasePlan {
 }
 
 impl CasePlan {
-    pub(crate) fn new(steps: &[CaseSourceStep], mode: crate::Mode, engine: Option<Engine>) -> Self {
-        let has_native = steps.iter().any(|step| step.meta.mysql_native.is_some());
-        let steps = steps
+    pub(crate) fn new(
+        source: &[CaseSourceStep],
+        mode: crate::Mode,
+        engine: Option<Engine>,
+    ) -> Self {
+        let steps = source
             .iter()
             .filter(|step| step.meta.mysql_native.is_none() && !step.sql.is_empty())
             .map(|step| StepPlan {
@@ -133,16 +145,13 @@ impl CasePlan {
                 .collect()
         };
         let (engines, writable) = match mode {
-            // A standalone readback runs on the explicitly selected side.
-            // For diff and record only engine SQL selects the participants.
-            crate::Mode::Verify if has_native => (
-                BTreeSet::from([engine.unwrap_or(Engine::NovaRocks)]),
-                Vec::new(),
-            ),
-            crate::Mode::Verify => (
-                executing(&[engine.unwrap_or(Engine::NovaRocks)]),
-                Vec::new(),
-            ),
+            crate::Mode::Verify => {
+                let selected = engine.unwrap_or(Engine::NovaRocks);
+                let active = source
+                    .iter()
+                    .any(|step| StepPolicy::verifies(&step.sql, &step.meta, selected));
+                (active.then_some(selected).into_iter().collect(), Vec::new())
+            }
             crate::Mode::Diff => (executing(&[Engine::NovaRocks, Engine::Trino]), Vec::new()),
             crate::Mode::Record => {
                 let writable = steps.iter().filter(|step| {

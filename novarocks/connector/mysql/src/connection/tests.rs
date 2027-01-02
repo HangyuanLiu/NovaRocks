@@ -87,6 +87,18 @@ fn use_the_declared_type_and_the_connection_offset() {
 }
 
 #[test]
+fn materialized_information_schema_fields_keep_their_projection_names() {
+    let prepared = Column::new(ColumnType::MYSQL_TYPE_LONG).with_name(b"NUMERIC_PRECISION");
+    let actual = Column::new(ColumnType::MYSQL_TYPE_LONGLONG).with_name(b"NUMERIC_PRECISION");
+    assert!(same_metadata_field(&prepared, &actual));
+    assert!(!same_output(&prepared, &actual));
+    assert!(!same_metadata_field(
+        &prepared,
+        &actual.with_name(b"NUMERIC_SCALE")
+    ));
+}
+
+#[test]
 fn compare_blob_layout_without_losing_type_information() {
     let prepared = Column::new(ColumnType::MYSQL_TYPE_MEDIUM_BLOB)
         .with_column_length(16777216)

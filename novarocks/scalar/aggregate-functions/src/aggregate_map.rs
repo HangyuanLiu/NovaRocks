@@ -410,13 +410,8 @@ impl PreparedAggregateKernel for MapKernel {
         observed(control, |work| {
             if !std::ptr::eq(input.contract(), self.contract.as_ref())
                 || self.contract.phase().consumes_logical_arguments()
-                || input.state().array().data_type()
-                    != self.contract.intermediate_type().data_type()
             {
-                return Err(invalid(
-                    "map_agg merge differs from its checked phase or state carrier",
-                )
-                .into());
+                return Err(invalid("map_agg merge requires its own merge-phase contract").into());
             }
             work.step()?;
             let (allocator, mapping) = mapped_domain(mapping, input.selection(), allocator, work)?;

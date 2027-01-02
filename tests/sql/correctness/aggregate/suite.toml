@@ -36,3 +36,18 @@ secondary = ["window"]
 
 [case_functions.agg_test_min_max_n]
 secondary = ["window"]
+
+[case_conditions.having_and_ungrouped_columns]
+real_backends = 3
+
+[case_functions.having_and_ungrouped_columns]
+secondary = ["optimizer.aggregate", "subquery", "window"]
+
+[case_conditions.f7_json_grouping_identity]
+real_backends = 3
+
+[case_functions.f7_json_grouping_identity]
+secondary = ["set-operation"]
+
+[case_conditions.row_state_two_phase]
+real_backends = 3

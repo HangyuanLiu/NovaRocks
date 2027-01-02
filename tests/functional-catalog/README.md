@@ -133,10 +133,12 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/group_by_auto`
 - `sql-case:aggregate/group_concat_persisted_semantics`
 - `sql-case:aggregate/grouping_sets_original_aggregate_input`
+- `sql-case:aggregate/having_and_ungrouped_columns`
 - `sql-case:aggregate/ordered_aggregate_topn`
 - `sql-case:aggregate/pattern_aggregation`
 - `sql-case:aggregate/pivot`
 - `sql-case:aggregate/pushdown_topn_to_preagg_result`
+- `sql-case:aggregate/row_state_two_phase`
 - `sql-case:aggregate/scalar_integer_mutation_domain`
 - `sql-case:aggregate/scalar_integer_persistent_domain`
 - `sql-case:aggregate/temporal_extrema`
@@ -1732,6 +1734,10 @@ Aggregate rewrites, stage splitting, and placement in optimized plans
 - `sql-case:optimizer/split_aggregate_scalar`
 - `sql-case:optimizer/union_distinct_to_aggregate_dist`
 
+**SQL secondary**
+
+- `sql-case:aggregate/having_and_ungrouped_columns`
+
 **System primary**
 
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
@@ -2501,6 +2507,10 @@ UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior
 - `sql-case:set-op/set_union_distinct_with_null`
 - `sql-case:set-op/set_union_mixed_all_distinct_chain`
 
+**SQL secondary**
+
+- `sql-case:aggregate/f7_json_grouping_identity`
+
 ### `sort`
 
 Ordering and ordered Top-N selection, including tie and null behavior
@@ -2728,6 +2738,7 @@ Subquery evaluation, cardinality checks, and correlated results
 
 **SQL secondary**
 
+- `sql-case:aggregate/having_and_ungrouped_columns`
 - `sql-case:complex-type/row_projection`
 
 **System primary**
@@ -3061,6 +3072,7 @@ Window partitions, frames, offsets, and ranking results
 
 - `sql-case:aggregate/agg_test_count_if`
 - `sql-case:aggregate/agg_test_min_max_n`
+- `sql-case:aggregate/having_and_ungrouped_columns`
 - `sql-case:complex-type/complex_any_value`
 
 **System primary**

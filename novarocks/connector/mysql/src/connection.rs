@@ -308,9 +308,30 @@ impl Read {
     /// Validate the execution header before fetching, even for an empty result.
     /// Dropping this stream also drops the unfinished operation.
     pub(crate) fn rows(
+        self,
+        sql: &str,
+        params: Vec<Value>,
+        check: impl FnOnce(&[Column]) -> Result<(), Failure>,
+    ) -> impl futures::Stream<Item = Result<Row, Failure>> {
+        self.rows_with_header(sql, params, same_output, check)
+    }
+
+    /// INFORMATION_SCHEMA joins can materialize a temporary table at execution.
+    /// Its field origins, widths and wire types can differ from PREPARE. The
+    /// lookup decodes each value from the execution header in projection order.
+    pub(crate) fn metadata_rows(
+        self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> impl futures::Stream<Item = Result<Row, Failure>> {
+        self.rows_with_header(sql, params, same_metadata_field, |_| Ok(()))
+    }
+
+    fn rows_with_header(
         mut self,
         sql: &str,
         params: Vec<Value>,
+        matches: fn(&Column, &Column) -> bool,
         check: impl FnOnce(&[Column]) -> Result<(), Failure>,
     ) -> impl futures::Stream<Item = Result<Row, Failure>> {
         async_stream::try_stream! {
@@ -331,7 +352,7 @@ impl Read {
                 || !expected
                     .iter()
                     .zip(result.columns_ref())
-                    .all(|(p, a)| same_output(p, a))
+                    .all(|(p, a)| matches(p, a))
             {
                 Err(Failure::UnexpectedResult)?;
             }
@@ -346,6 +367,10 @@ impl Read {
         self.0.finish(statement).await;
         }
     }
+}
+
+fn same_metadata_field(prepared: &Column, actual: &Column) -> bool {
+    prepared.name_ref() == actual.name_ref()
 }
 
 impl Write {

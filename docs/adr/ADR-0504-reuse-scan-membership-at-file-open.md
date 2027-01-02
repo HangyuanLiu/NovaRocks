@@ -1,5 +1,5 @@
 ---
-id: ADR-0503
+id: ADR-0504
 title: "Reuse scan membership at file open"
 domain: [provider-spi]
 status: active

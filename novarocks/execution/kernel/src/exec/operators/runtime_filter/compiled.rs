@@ -43,7 +43,7 @@ use novarocks_expression::CompiledExpressionInstance;
 
 /// The exact membership consumers of one scan, without access to bind,
 /// publish, wait or evaluate expressions. A connector sees direct inputs only.
-/// Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
+/// Design: ADR-0504 (docs/adr/ADR-0504-reuse-scan-membership-at-file-open.md)
 pub struct ScanRuntimeFilters {
     state: RuntimeFilterConsumerState,
     inputs: Vec<Option<usize>>,

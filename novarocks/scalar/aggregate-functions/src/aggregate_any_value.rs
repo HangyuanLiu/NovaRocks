@@ -216,10 +216,9 @@ impl PreparedAggregateKernel for AnyValueKernel {
             work.step()?;
             if !std::ptr::eq(input.contract(), self.contract.as_ref())
                 || self.contract.phase().consumes_logical_arguments()
-                || input.state().array().data_type() != self.output_type()
             {
                 return Err(invalid(
-                    "any_value merge differs from its exact phase or value state",
+                    "any_value merge requires its own merge-phase contract",
                 ));
             }
             Ok(input)

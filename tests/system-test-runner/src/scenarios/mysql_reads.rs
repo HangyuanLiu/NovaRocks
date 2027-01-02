@@ -29,7 +29,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    RoleTarget, TestClusterOwner,
+    RoleFile, RoleTarget, TestClusterOwner,
     mysql::{CaseBinding, MySqlBatch, MySqlSide, MySqlTestTls, private_database},
     preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
 };
@@ -93,6 +93,18 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         )?;
         let fixture = Fixture::new(batch)?;
         let mut launch = ScenarioLaunchConfig::default();
+        // One chunks row is 128 KiB. As in the connector backpressure scenario,
+        // keep each worker queue small enough that a stopped client cannot
+        // absorb the entire 64 MiB result in the default local exchange.
+        for key in [
+            "task.max-local-exchange-buffer-size",
+            "sink.max-buffer-size",
+            "exchange.max-buffer-size",
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Config, key, "128kB");
+        }
         let (user, pass) = MySqlSide::NovaRocks.credentials(true);
         let catalog = |name: &str, zone: &str, comment: bool| {
             let mut properties = BTreeMap::from([
@@ -229,11 +241,12 @@ impl Fixture {
             CREATE VIEW clock_read AS SELECT CAST(UNIX_TIMESTAMP('2024-03-01 00:00:00') AS SIGNED) AS epoch, CAST(CONNECTION_ID() AS SIGNED) AS cid;
             CREATE TABLE seq (id INT PRIMARY KEY);
             INSERT INTO seq WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<512) SELECT i FROM n;
+            ANALYZE TABLE seq;
             CREATE VIEW gate_keys AS SELECT id FROM seq WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
             CREATE VIEW seven AS SELECT id FROM seq WHERE id = 7;
             CREATE TABLE many (id INT PRIMARY KEY);
             INSERT INTO many SELECT (a.id-1)*512+b.id FROM seq a CROSS JOIN seq b;
-            CREATE VIEW unfinished_keys AS SELECT IF(id<262144,id,IF(GET_LOCK('{db}',120),id,NULL)) AS id FROM many;
+            CREATE VIEW unfinished_keys AS SELECT id FROM many WHERE IF(id<262144,1,GET_LOCK('{db}',120))=1;
             CREATE TABLE shifts (id INT PRIMARY KEY, started DATETIME(6) NOT NULL);
             INSERT INTO shifts SELECT id, TIMESTAMP'2024-01-01 00:00:00' + INTERVAL id SECOND FROM seq;
             CREATE VIEW gate_shift AS SELECT started FROM shifts WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
@@ -442,6 +455,19 @@ impl Fixture {
             .filter(|r| r[1].contains(&name))
             .collect())
     }
+    // Session time zones reorder the general log across connections. Remove
+    // each previous execution once, retaining duplicate reads in this query.
+    fn new_reads(&self, table: &str, before: Vec<Vec<String>>) -> Result<Vec<Vec<String>>> {
+        let mut current = self.data(table)?;
+        for row in before {
+            let index = current
+                .iter()
+                .position(|entry| *entry == row)
+                .context("a previous MySQL execution disappeared from the general log")?;
+            current.swap_remove(index);
+        }
+        Ok(current)
+    }
     fn observe(&self, actor: &TrinoClient) -> Result<()> {
         let db = &self.db;
         let sql = format!("SELECT count(*) FROM live.{db}.durations");
@@ -480,10 +506,17 @@ impl Fixture {
             )?;
             ensure!(rows.len() == 1 && rows[0][0] == epoch);
             let log = self.data("clock_read")?;
-            let last = log.last().context("missing clock statement")?;
-            ensure!(rows[0][1].to_string().trim_matches('"') == last[0]);
-            ensure!(connections.insert(last[0].clone()));
-            ensure!(last[1].contains("/*") == (catalog == "live"));
+            // Session time zones can reorder general_log.event_time across
+            // connections. The view reports the executing connection itself.
+            let id = rows[0][1].to_string();
+            let id = id.trim_matches('"');
+            let entry = log
+                .iter()
+                .find(|r| r[0] == id)
+                .context("missing clock statement on the observed connection")?;
+            ensure!(connections.insert(entry[0].clone()));
+            ensure!(log.len() == connections.len(), "unexpected clock execution");
+            ensure!(entry[1].contains("/*") == (catalog == "live"));
         }
         query(actor, &format!("DESCRIBE unplaced.{db}.durations"))?;
         let failed = actor.execute(&format!("SELECT count(*) FROM unplaced.{db}.durations"))?;
@@ -513,25 +546,30 @@ impl Fixture {
         }
         ensure!(estimates()? == initial);
         let (_, rows) = query(actor, &format!("SHOW STATS FOR {table}"))?;
-        ensure!(rows.iter().any(|r| r[0].is_null() && r[4].is_number()));
+        // AUTOMATIC needs both the table size and the join key cardinality.
+        ensure!(
+            rows.iter().any(|r| r[0].is_null() && r[4].is_number())
+                && rows.iter().any(|r| r[0] == "id" && r[2].is_number()),
+            "Missing analyzed MySQL estimates: {rows:?}"
+        );
         ensure!(estimates()? == initial + 1);
         let off = "WITH SESSION allow_pushdown_into_connectors = false ";
         for (prefix, pushed, sent) in [("", true, "1"), (off, false, "512"), ("", true, "1")] {
-            let before = self.data("seq")?.len();
+            let before = self.data("seq")?;
             let sql = format!("{prefix}SELECT count(*) FROM {table}");
             let (_, plan) = query(actor, &format!("EXPLAIN {sql}"))?;
             let plan = format!("{plan:?}").to_ascii_lowercase();
             ensure!(plan.contains("connector-operations") == pushed, "{plan}");
             let (_, rows) = query(actor, &sql)?;
             ensure!(rows == [json!([512])]);
-            let log = self.data("seq")?;
+            let log = self.new_reads("seq", before)?;
             ensure!(
-                log.len() == before + 1 && log[before][1].contains("COUNT(*)") == pushed,
+                log.len() == 1 && log[0][1].contains("COUNT(*)") == pushed,
                 "{log:?}"
             );
             let observed = self.batch.completed_reads()?.rows;
             ensure!(
-                observed.iter().any(|r| r[0] == log[before][0]
+                observed.iter().any(|r| r[0] == log[0][0]
                     && r[1] == sent
                     && r[2].contains(&format!("FROM `{db}`.`seq`"))),
                 "Missing {sent} transferred rows on the data connection"
@@ -548,13 +586,12 @@ impl Fixture {
             (eager, "east", false),
             (off, "east", false),
         ] {
-            let before = self.data("seq")?.len();
+            let before = self.data("seq")?;
             let sql = format!(
                 "{prefix}SELECT count(*) FROM {table} l JOIN {right}.{db}.seq r ON l.id=r.id"
             );
             ensure!(query(actor, &sql)?.1 == [json!([512])]);
-            let log = self.data("seq")?;
-            let reads = &log[before..];
+            let reads = self.new_reads("seq", before)?;
             ensure!(reads.len() == if join { 1 } else { 2 });
             ensure!(
                 reads.iter().any(|r| r[1].contains(" JOIN ")) == join,
@@ -564,16 +601,16 @@ impl Fixture {
                 ensure!(reads.iter().all(|r| !r[1].contains(" WHERE ")));
             }
         }
-        let before = self.data("seq")?.len();
+        let before = self.data("seq")?;
         let previous = estimates()?;
         let sql = format!(
             "WITH SESSION join_reordering_strategy='NONE',join_distribution_type='PARTITIONED',enable_dynamic_filtering=false,live.join_pushdown_strategy='AUTOMATIC' SELECT count(*) FROM {table} l JOIN {table} r ON l.id=r.id"
         );
         ensure!(query(actor, &sql)?.1 == [json!([512])]);
         ensure!(estimates()? > previous);
-        let reads = self.data("seq")?;
+        let reads = self.new_reads("seq", before)?;
         ensure!(
-            reads.len() == before + 1 && reads[before][1].contains(" JOIN "),
+            reads.len() == 1 && reads[0][1].contains(" JOIN "),
             "{reads:?}"
         );
         Ok(())
@@ -589,11 +626,11 @@ impl Fixture {
             ("allow_pushdown_into_connectors=false", false),
             ("live.dynamic_filtering_wait_timeout='20s'", true),
         ] {
-            let before = self.data("seq")?.len();
+            let before = self.data("seq")?;
             ensure!(query(actor, &sql(options))?.1 == [json!([7])]);
             self.verify_probe(before, filtered)?;
         }
-        let before = self.data("seq")?.len();
+        let before = self.data("seq")?;
         let delayed = sql("live.dynamic_filtering_wait_timeout='0s'");
         self.probe_before_build_ends(actor, deadline, "seq", &delayed)?;
         self.verify_probe(before, false)?;
@@ -608,11 +645,11 @@ impl Fixture {
         table: &str,
         sql: &str,
     ) -> Result<String> {
-        let before = self.data(table)?.len();
+        let before = self.data(table)?;
         std::thread::scope(|scope| -> Result<()> {
             let read = self.with_lock(|| {
                 let handle = scope.spawn(|| query(actor, sql));
-                wait(deadline, || Ok(self.data(table)?.len() > before))?;
+                wait(deadline, || Ok(self.data(table)?.len() > before.len()))?;
                 Ok(handle)
             })?;
             let (_, rows) = read
@@ -621,9 +658,9 @@ impl Fixture {
             ensure!(rows == [json!([7])], "{rows:?}");
             Ok(())
         })?;
-        let log = self.data(table)?;
-        ensure!(log.len() == before + 1, "{log:?}");
-        Ok(log[before][1].clone())
+        let log = self.new_reads(table, before)?;
+        ensure!(log.len() == 1, "{log:?}");
+        Ok(log[0][1].clone())
     }
     /// The wait limit exceeds the scenario, so only the filters can end a wait.
     fn unfinished_builds(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
@@ -632,7 +669,9 @@ impl Fixture {
         let gate = format!("JOIN east.{db}.gate_shift b ON l.started=b.started");
         for (table, joins, bindings, filtered) in [
             // One driver sees more keys than a range filter accepts and gives
-            // up. The rest of its input stays behind the lock.
+            // up. The lock guards the last row in WHERE so the view exposes
+            // the original INT key. Projecting IF(...) widens the key to BIGINT
+            // and prevents the second filter from binding to the probe column.
             (
                 "seq",
                 format!("{small} JOIN east.{db}.unfinished_keys b ON l.id=b.id"),
@@ -666,16 +705,16 @@ impl Fixture {
         }
         Ok(())
     }
-    fn verify_probe(&self, before: usize, filtered: bool) -> Result<()> {
-        let log = self.data("seq")?;
+    fn verify_probe(&self, before: Vec<Vec<String>>, filtered: bool) -> Result<()> {
+        let log = self.new_reads("seq", before)?;
         ensure!(
-            log.len() == before + 1 && log[before][1].contains(" WHERE ") == filtered,
+            log.len() == 1 && log[0][1].contains(" WHERE ") == filtered,
             "{log:?}"
         );
         let sent = if filtered { "1" } else { "512" };
         let observed = self.batch.completed_reads()?.rows;
         ensure!(
-            observed.iter().any(|r| r[0] == log[before][0]
+            observed.iter().any(|r| r[0] == log[0][0]
                 && r[1] == sent
                 && r[2].contains(&format!("FROM `{}`.`seq`", self.db))),
             "Wrong transfer for dynamic filter {filtered}"
@@ -764,7 +803,7 @@ impl Fixture {
         let tail = if mode == Stop::Limit { " LIMIT 1" } else { "" };
         wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
         let start = self.bytes.load(Relaxed);
-        let executions = self.data(table)?.len();
+        let before = self.data(table)?;
         let prefix = if mode == Stop::Limit {
             "WITH SESSION allow_pushdown_into_connectors = false "
         } else {
@@ -783,14 +822,19 @@ impl Fixture {
         while page.assert_success()?["stats"]["state"] == "QUEUED" {
             page = actor.get(&page.next_uri()?.context("query ended before admission")?)?;
         }
-        wait(deadline, || {
-            Ok(self
-                .batch
-                .reader_states()?
-                .rows
-                .iter()
-                .any(|r| r[1].eq_ignore_ascii_case("User lock")))
-        })?;
+        // A local LIMIT can close the stream before MySQL reaches the
+        // first blocked row. Only externally triggered stops need the lock
+        // observation. Verify the absence of a remote LIMIT below.
+        if mode != Stop::Limit {
+            wait(deadline, || {
+                Ok(self
+                    .batch
+                    .reader_states()?
+                    .rows
+                    .iter()
+                    .any(|r| r[1].eq_ignore_ascii_case("User lock")))
+            })?;
+        }
         if mode == Stop::Disconnect {
             self.cut.send_modify(|v| *v += 1);
         }
@@ -837,7 +881,16 @@ impl Fixture {
             }
         }
         wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
-        ensure!(self.data(table)?.len() == executions + 1);
+        let reads = self.new_reads(table, before)?;
+        ensure!(reads.len() == 1, "{reads:?}");
+        if mode == Stop::Limit {
+            let sql = &reads[0][1];
+            ensure!(
+                !sql.split_ascii_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("LIMIT")),
+                "{sql}"
+            );
+        }
         ensure!(
             self.bytes.load(Relaxed) - start < 512 * 131072,
             "drained blocked stream"

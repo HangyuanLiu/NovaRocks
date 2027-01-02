@@ -194,6 +194,7 @@ impl stack::ConnectorWriteExecution for Execution {
         let batch = Batch::open(
             &self.config,
             r.context.login_override(self.catalog_handle()),
+            r.context.original_operation_control(),
             commands,
             recipe.batch_size,
             keyed,
