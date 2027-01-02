@@ -34,7 +34,6 @@ use novarocks_connector_types::{
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::Hash,
-    ops::ControlFlow,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -293,19 +292,13 @@ impl Lookup<'_> {
         control.check_active()?;
         let run = async {
             let connection = self.open_read().await?;
-            let mut failure = Ok(());
-            connection
-                .stream(&sql, params, |row| {
-                    failure = receive(row);
-                    std::future::ready(if failure.is_err() {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    })
-                })
-                .await
-                .map_err(remote)?;
-            failure
+            use futures::TryStreamExt;
+            let rows = connection.metadata_rows(&sql, params);
+            futures::pin_mut!(rows);
+            while let Some(row) = rows.try_next().await.map_err(remote)? {
+                receive(row)?;
+            }
+            Ok(())
         };
         self.observe(run).await
     }
