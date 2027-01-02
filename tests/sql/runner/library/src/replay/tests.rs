@@ -481,7 +481,14 @@ fn a_case_with_no_steps_for_the_selected_engine_cannot_count_as_executed() {
     assert!(!has_engine_work(&steps[1..], Engine::NovaRocks));
     let mut native = step(3, &[], "CREATE TABLE t (n BIGINT)");
     native.meta.mysql_native = Some(crate::types::MySqlNative::Prepare);
-    assert!(has_engine_work(&[native], Engine::Trino));
+    assert!(!has_engine_work(&[steps[0].clone(), native], Engine::Trino));
+    let mut read = step(4, &[], "SELECT n FROM t");
+    read.meta.mysql_native = Some(crate::types::MySqlNative::Read {
+        db: crate::types::MySqlDatabase::Case,
+        columns: vec!["n".into()],
+        rows: vec![],
+    });
+    assert!(has_engine_work(&[read], Engine::Trino));
 }
 
 #[test]

@@ -728,10 +728,9 @@ impl CaseReplay {
 
 /// A standalone native readback is work even if no SQL runs on the selected engine.
 pub(crate) fn has_engine_work(steps: &[SqlStep], engine: Engine) -> bool {
-    steps.iter().any(|step| {
-        step.meta.mysql_native.is_some()
-            || (!step.sql.is_empty() && StepPolicy::from_meta(&step.meta).runs_on(engine))
-    })
+    steps
+        .iter()
+        .any(|step| StepPolicy::verifies(&step.sql, &step.meta, engine))
 }
 
 /// Runs one case on the reference alone.
