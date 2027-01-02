@@ -21,7 +21,7 @@ fn metadata_search_uses_exact_bound_names_even_for_like_characters() {
     let (point, params) = column_query("d_b", &["t%".into()]);
     assert!(point.contains("TABLE_NAME = CAST(? AS BINARY)"));
     assert!(!point.contains("t%"));
-    assert!(point.contains("k.ORDINAL_POSITION"));
+    assert!(point.contains("k.ORDINAL_POSITION AS PRIMARY_KEY_ORDINAL"));
     assert!(point.contains("k.CONSTRAINT_NAME='PRIMARY'"));
     assert_eq!(params, [Value::from("d_b"), Value::from("t%")]);
     let (page, params) = column_query("d", &["a".into(), "b".into()]);

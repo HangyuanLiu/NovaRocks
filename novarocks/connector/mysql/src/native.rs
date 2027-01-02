@@ -284,7 +284,10 @@ mod tests {
             .unwrap();
         let actual = c.with_name(b"c0");
         check_header(std::slice::from_ref(&column), std::slice::from_ref(&actual)).unwrap();
-        assert!(check_header(&[column], &[actual.with_column_length(120)]).is_err())
+        for width in [40, 120] {
+            let changed = actual.clone().with_column_length(width);
+            assert!(check_header(std::slice::from_ref(&column), &[changed]).is_err());
+        }
     }
     #[test]
     fn native_sql_preserves_sign_precision_and_character_units() {
