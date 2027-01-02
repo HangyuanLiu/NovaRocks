@@ -2839,6 +2839,7 @@ fn io_stops_before_fragmentation_with_or_without_negotiated_scans() {
             };
             match SqlCompiler::finish_planning(current, facts, &control).unwrap() {
                 SqlPlanningProgress::Step(step) => current = incomplete(step),
+                SqlPlanningProgress::Statistics(_) => panic!("expected IO, got statistics"),
                 SqlPlanningProgress::Io(io) => {
                     assert_eq!((statistics, scans), (expected, expected), "{sql}");
                     let doc: serde_json::Value =

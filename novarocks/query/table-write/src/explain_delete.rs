@@ -355,6 +355,7 @@ async fn make_delete_explain_preparation(
                 Ok(PreparedAsyncExplain::Lines(lines)) => lines,
                 Ok(
                     PreparedAsyncExplain::Profile(_)
+                    | PreparedAsyncExplain::Statistics(_)
                     | PreparedAsyncExplain::Valid
                     | PreparedAsyncExplain::LogicalJson(_)
                     | PreparedAsyncExplain::Json(_),

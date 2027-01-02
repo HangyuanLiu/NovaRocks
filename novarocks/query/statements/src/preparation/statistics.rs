@@ -23,7 +23,7 @@ use super::unified_statistics::{
 };
 
 use crate::preparation::bindings::{QueryTableBinding, QueryTableBindingAdmission};
-use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
+use novarocks_connector_types::StatisticsMetricRequest;
 use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
 use novarocks_sql::planning::catalog::materialization_statistics_facts;
 use novarocks_sql::planning::dml::{
@@ -167,7 +167,7 @@ pub async fn project_statistics_evidence_async(
                 facts.label(),
                 facts.columns(),
                 &binding,
-                metrics.metrics(),
+                metrics,
                 &bindings
                     .context_for_binding(binding_id, connector_context)
                     .map_err(|message| StatisticsSnapshotFailure {
@@ -194,7 +194,7 @@ pub async fn resolve_statistics_need_async(
     let mut estimate = None;
     let evidence = match bindings.binding(binding_id) {
         Ok(binding) => {
-            if need.needs_join_estimate()
+            if need.needs_statement_estimate()
                 && binding.statistics_pin.is_none()
                 && let Some(original) = &binding.source_metadata
             {
@@ -213,7 +213,7 @@ pub async fn resolve_statistics_need_async(
                 facts.label(),
                 facts.columns(),
                 &binding,
-                need.metrics(),
+                need.request().map_err(|error| error.to_string())?,
                 &bindings.context_for_binding(binding_id, connector_context)?,
             )
             .await
@@ -238,7 +238,7 @@ pub async fn project_binding_statistics_for_metrics_async(
     label: &str,
     columns: &[novarocks_catalog_types::schema::ColumnDef],
     binding: &QueryTableBinding,
-    requested_metrics: &[StatisticsMetric],
+    metrics: StatisticsMetricRequest,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<DmlStatisticsEvidence, StatisticsSnapshotFailure> {
     let Some(pin) = binding.statistics_pin.as_ref() else {
@@ -272,16 +272,6 @@ pub async fn project_binding_statistics_for_metrics_async(
             label: label.to_string(),
             reason: "resolved connector generation does not expose statistics".to_string(),
         });
-    };
-    let metrics = match StatisticsMetricRequest::try_new(requested_metrics.to_vec()) {
-        Ok(metrics) => metrics,
-        Err(error) => {
-            return Ok(fatal_statistics_evidence(
-                binding_id,
-                label,
-                DmlStatisticsFailure::CorruptEvidence(format!("build metric request: {error}")),
-            ));
-        }
     };
     let observed_source = match &binding.admission {
         QueryTableBindingAdmission::MvRewriteSnapshot(..) => {
@@ -428,6 +418,7 @@ mod tests {
     use super::*;
     use arrow::datatypes::DataType;
     use novarocks_catalog_types::schema::ColumnDef;
+    use novarocks_connector_types::StatisticsMetric;
     use novarocks_sql::column_value_type::ColumnValueType;
     fn column(name: &str) -> ColumnDef {
         ColumnDef::from_value_type(

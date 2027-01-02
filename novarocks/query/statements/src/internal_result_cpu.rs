@@ -613,12 +613,7 @@ impl ConnectorReadCpuJob {
     pub fn poll_finish_in(
         &mut self,
         cx: &mut std::task::Context<'_>,
-        destination: &mut Option<
-            Result<
-                novarocks_sql::compiler::ConnectorReadFact,
-                super::connector_read_facts::ConnectorReadError,
-            >,
-        >,
+        destination: &mut Option<super::connector_read_facts::ConnectorCreatorResult>,
     ) -> std::task::Poll<Result<(), Arc<dyn std::error::Error + Send + Sync>>> {
         use std::task::Poll;
         let job = self.job.as_mut().expect("same original Connector CPU job");

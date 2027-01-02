@@ -469,14 +469,31 @@ pub(super) fn publish(stats: &mut Statistics, cost: Estimate, grounded: Estimate
         stats.row_count_confidence,
         cost.ratio,
     );
-    stats.grounded_rows = stats.grounded_rows.map(|n| (n * grounded.ratio).max(1.));
+    // The cost lane floors small estimates and tolerates missing selectivity.
+    // Public rows preserve fractions, and an unknown filter cannot publish
+    // the unfiltered count or expose the original column distribution.
+    let empty = stats.grounded_rows.value() == Some(0.);
+    stats.grounded_rows = if grounded.complete || empty {
+        stats.grounded_rows.map(|n| n * grounded.ratio)
+    } else {
+        GroundedRows::without_bound(&[stats.grounded_rows])
+    };
+    for (id, column) in &mut stats.column_statistics {
+        if !grounded.complete {
+            column.grounded = GroundedColumn::default();
+        } else if grounded.ratio < 1. && !grounded.columns.contains_key(id) {
+            column.grounded.bounds = None;
+        }
+    }
     for (id, c) in cost.columns {
         if let Some(stat) = stats.column_statistics.get_mut(&id) {
             write_cost(stat, c);
         }
     }
     for (id, c) in grounded.columns {
-        if let Some(stat) = stats.column_statistics.get_mut(&id) {
+        if grounded.complete
+            && let Some(stat) = stats.column_statistics.get_mut(&id)
+        {
             stat.grounded = c;
         }
     }

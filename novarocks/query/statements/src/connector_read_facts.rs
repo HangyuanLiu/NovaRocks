@@ -22,8 +22,8 @@ mod negotiation;
 pub use error::{ConnectorReadCpuFailure, ConnectorReadError};
 pub(crate) use negotiation::ConnectorReadCreatorInput;
 pub use negotiation::{
-    CoordinatorConnectorReadFacts, PlanningReads, ReadBindings, partition_filter_required,
-    probe_delete_filter, request_control_for,
+    ConnectorCreatorResult, CoordinatorConnectorReadFacts, PlanningReads, ReadBindings,
+    partition_filter_required, probe_delete_filter, request_control_for,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {

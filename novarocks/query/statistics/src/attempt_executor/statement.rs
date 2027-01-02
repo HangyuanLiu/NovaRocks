@@ -29,11 +29,6 @@ use novarocks_query_results::ResultWindowClass;
 
 use crate::analyze_property_computation::{AnalyzeProperties, AnalyzePropertyCpuInput};
 
-pub enum AnalyzeColumns {
-    Ready(StatisticsColumnIntent),
-    Declared(Box<AnalyzeProperties>),
-}
-
 type PropertyFuture = Pin<
     Box<
         dyn Future<
@@ -129,7 +124,7 @@ pub trait StatisticsStatementExecutor: Send + Sync {
         &self,
         resolver: Arc<dyn StatisticsTargetResolver>,
         target: StatisticsTableTarget,
-        columns: AnalyzeColumns,
+        columns: Box<AnalyzeProperties>,
         execution: &QueryExecutionContext,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn GovernedStatementAction>, StatisticsApplicationError>;
@@ -139,7 +134,7 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
         &self,
         resolver: Arc<dyn StatisticsTargetResolver>,
         target: StatisticsTableTarget,
-        columns: AnalyzeColumns,
+        columns: Box<AnalyzeProperties>,
         execution: &QueryExecutionContext,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn GovernedStatementAction>, StatisticsApplicationError> {
@@ -176,12 +171,6 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
             std::mem::size_of::<StatementStatisticsAction>() as u64,
         )
         .map_err(fail)?;
-        let (columns, properties) = match columns {
-            AnalyzeColumns::Ready(ready) => (Some(ready), None),
-            AnalyzeColumns::Declared(preparation) => {
-                (None, Some(ColumnProperties::new(preparation)))
-            }
-        };
         let input = Arc::new(StatementInput {
             ports: self.ports.clone(),
             resolver,
@@ -199,8 +188,8 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
             origin,
             io,
             input: Some(input),
-            columns,
-            properties,
+            columns: None,
+            properties: Some(ColumnProperties::new(columns)),
             cpu: None,
             wake: Arc::new(StatisticsWake::default()),
             capture: None,

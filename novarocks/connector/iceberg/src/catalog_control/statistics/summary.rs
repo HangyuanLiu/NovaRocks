@@ -15,118 +15,67 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Raw metadata facts for SHOW STATS; optimizer statistics remain independent.
+//! Iceberg display metrics use the same pinned files and registered sketches
+//! as planning. Optional counts accumulate across the files reporting them.
 use super::*;
 use crate::catalog_control::statistics::temporal_bounds::identity_value;
 use crate::iceberg::spec::{Literal, PrimitiveLiteral, PrimitiveType, TableMetadata};
-use novarocks_connector_types::{
-    StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
-};
 
-pub(super) fn project<F: StatisticsFileFacts>(
+pub(super) fn metrics<F: StatisticsFileFacts>(
     metadata: &TableMetadata,
-    declaration: &ConnectorTableMetadata,
-    files: &[F],
-    scope: &CaptureScope<'_>,
-) -> Result<TableStatisticsSummary, ConnectorError> {
-    let row_count = physical_row_count(files, || scope.active().map_err(checked_read))?;
-    let schema = metadata.current_schema();
-    let wanted = schema
-        .as_struct()
-        .fields()
-        .iter()
-        .map(|field| field.id)
-        .collect();
-    let ndvs = match metadata.current_snapshot_id() {
-        Some(snapshot) => crate::statistics_ancestry::resolve_summary_ndv_from_metadata(
-            metadata,
-            snapshot,
-            &wanted,
-            || scope.active().map_err(checked_read),
-        )?,
-        None => HashMap::new(),
-    };
-    let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
-    let mut columns = Vec::new();
-    for (ordinal, field) in schema.as_struct().fields().iter().enumerate() {
-        scope.active().map_err(checked_read)?;
-        let declared = declaration
-            .schema()
-            .fields()
-            .get(ordinal)
-            .ok_or_else(|| corrupt("statistics summary schema arity differs"))?;
-        if declared
-            .metadata()
-            .get(novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL)
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-        {
-            continue;
-        }
-        let value_type = declaration
-            .execution_schema()
-            .bindings()
-            .get(ordinal)
-            .ok_or_else(|| corrupt("statistics summary lacks its exact value declaration"))?
-            .clone();
-        let column_type = column_type(&field.field_type);
-        let (null_count, column_size, lower_bound, upper_bound) = if column_type == Kind::Complex {
-            (None, None, None, None)
-        } else {
-            column_facts(metadata, field, &files, || {
-                scope.active().map_err(checked_read)
-            })?
+    schema: &crate::iceberg::spec::Schema,
+    request: &StatisticsReadRequest,
+    files: &[IndexedFile<'_, F>],
+    rows: u64,
+    has_deletes: bool,
+) -> Result<BTreeMap<StatisticsMetric, StatisticsMetricState>, ConnectorError> {
+    let mut columns = HashMap::new();
+    for field in schema.as_struct().fields() {
+        request.context.check_active()?;
+        columns.insert(
+            field.name.to_ascii_lowercase(),
+            column_facts(metadata, field, files, || request.context.check_active())?,
+        );
+    }
+    let mut metrics = BTreeMap::new();
+    for metric in request.metrics.metrics() {
+        use StatisticsMetric::*;
+        let value = match metric {
+            RowCount => Some(StatisticsMetricValue::U64(rows)),
+            ThetaNdv { .. } => continue,
+            DataFileBytes => return Err(invalid("Display statistics cannot request file volume")),
+            NullCount { column }
+            | AverageSize { column }
+            | Minimum { column }
+            | Maximum { column } => {
+                let facts = columns.get(&column.to_ascii_lowercase());
+                facts.and_then(|(nulls, size, lo, hi)| match metric {
+                    NullCount { .. } => nulls.map(StatisticsMetricValue::U64),
+                    AverageSize { .. } => size
+                        .filter(|_| rows > 0)
+                        .map(|n| StatisticsMetricValue::F64(n as f64 / rows as f64)),
+                    Minimum { .. } => lo.map(StatisticsMetricValue::Coordinate),
+                    Maximum { .. } => hi.map(StatisticsMetricValue::Coordinate),
+                    _ => unreachable!(),
+                })
+            }
         };
-        columns.push(StatisticsSummaryColumn {
-            name: Arc::from(field.name.as_str()),
-            value_type,
-            column_type,
-            null_count,
-            column_size,
-            lower_bound,
-            upper_bound,
-            ndv: if column_type == Kind::Complex {
-                None
-            } else {
-                ndvs.get(&field.id).copied()
-            },
-        });
+        let state = match value {
+            Some(value) => StatisticsMetricState::Available(StatisticsMetricObservation::new(
+                value,
+                request.data_version.clone(),
+                StatisticsMetricSource::CurrentManifest,
+                if matches!(metric, RowCount) {
+                    manifest_numeric_nature(metric, has_deletes)
+                } else {
+                    StatisticsNumericNature::TwoSidedApproximate
+                },
+            )),
+            None => incomplete("No display metric for this Iceberg column"),
+        };
+        metrics.insert(metric.clone(), state);
     }
-    Ok(TableStatisticsSummary { row_count, columns })
-}
-
-pub(super) fn column_type(ty: &Type) -> Kind {
-    match ty {
-        Type::Primitive(primitive) => match primitive {
-            PrimitiveType::Boolean => Kind::Boolean,
-            PrimitiveType::Int | PrimitiveType::Long => Kind::Integer,
-            PrimitiveType::Float => Kind::Real,
-            PrimitiveType::Double => Kind::Double,
-            PrimitiveType::Decimal { scale, .. } => Kind::Decimal { scale: *scale },
-            PrimitiveType::Date => Kind::Date,
-            PrimitiveType::Timestamp => Kind::Timestamp {
-                precision: 6,
-                with_time_zone: false,
-            },
-            PrimitiveType::TimestampNs => Kind::Timestamp {
-                precision: 9,
-                with_time_zone: false,
-            },
-            PrimitiveType::Timestamptz => Kind::Timestamp {
-                precision: 6,
-                with_time_zone: true,
-            },
-            PrimitiveType::TimestamptzNs => Kind::Timestamp {
-                precision: 9,
-                with_time_zone: true,
-            },
-            PrimitiveType::String => Kind::Varchar,
-            PrimitiveType::Binary => Kind::Varbinary,
-            PrimitiveType::Fixed(width) => Kind::FixedBinary { width: *width },
-            PrimitiveType::Time => Kind::Time,
-            PrimitiveType::Uuid => Kind::Uuid,
-        },
-        _ => Kind::Complex,
-    }
+    Ok(metrics)
 }
 
 pub(super) fn physical_row_count<F: StatisticsFileFacts>(
@@ -297,3 +246,7 @@ pub(super) fn primitive_bound(value: &PrimitiveLiteral, primitive: &PrimitiveTyp
     };
     value.is_finite().then_some(value)
 }
+
+#[cfg(test)]
+#[path = "summary/tests.rs"]
+mod tests;

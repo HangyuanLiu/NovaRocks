@@ -675,7 +675,7 @@ mod unified_tests {
             "ice.main.db.orders",
             &temporal_columns(),
             &binding,
-            &requested,
+            StatisticsMetricRequest::try_new(requested.clone()).unwrap(),
             &context,
         )
         .await

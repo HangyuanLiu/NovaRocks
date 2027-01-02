@@ -356,6 +356,10 @@ impl SqlPostAnalysisState<SqlBoundQuery> {
         self.catalog.common.display_intent = SqlDisplayIntent::DistributedJson;
     }
 
+    pub(super) fn show_statistics(&mut self) {
+        self.catalog.common.display_intent = SqlDisplayIntent::Statistics;
+    }
+
     pub(super) fn explain_io(&mut self) {
         self.catalog.common.display_intent = SqlDisplayIntent::Io;
     }
@@ -986,9 +990,9 @@ impl SqlCompiler {
 
 /// The optimizer result and the immutable base-table facts it consumed travel
 /// together until final-plan completion. Connector negotiation cannot replace them.
-struct OptimizedPhysicalPlan {
+struct OptimizedPhysicalPlan<'a> {
     functions: Arc<dyn SqlFunctionCatalog>,
-    physical: PhysicalPlanNode,
+    tree: &'a crate::optimizer::OptimizedOperatorNode,
     root_semantics: super::root_output::RootOutputSemantics,
 }
 
@@ -1105,16 +1109,12 @@ fn optimize_to_physical(
         ),
     }?;
     control.check()?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized, control)?;
-    root_semantics
-        .domains(&physical.output_columns)
-        .map_err(SqlCompileError::Compilation)?;
     connector_or_ready_step(
         common,
         OptimizedPhysicalPlan {
             functions: function_catalog,
             root_semantics,
-            physical,
+            tree: &optimized,
         },
         filters,
         next_need_ordinal,
@@ -1124,16 +1124,20 @@ fn optimize_to_physical(
 
 fn connector_or_ready_step(
     mut common: FinalPlanCommon,
-    optimized: OptimizedPhysicalPlan,
+    optimized: OptimizedPhysicalPlan<'_>,
     reader_filters: Option<Vec<crate::analysis::TypedExpr>>,
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     let OptimizedPhysicalPlan {
         functions,
-        mut physical,
+        tree,
         root_semantics,
     } = optimized;
+    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(tree, control)?;
+    let names = root_semantics
+        .field_names(&physical.output_columns)
+        .map_err(SqlCompileError::Compilation)?;
     // Retain the exact catalogue snapshot that authored optimizer bindings,
     // rather than the earlier request snapshot whose outer owner may differ.
     common.functions = functions;
@@ -1141,6 +1145,23 @@ fn connector_or_ready_step(
         functions: Some(common.functions.as_ref()),
         control,
     };
+    if common.display_intent == SqlDisplayIntent::Statistics {
+        let estimates = super::SqlOutputEstimates::from_root(
+            &tree.stats,
+            &physical.output_columns,
+            names,
+            control,
+        )?;
+        let (_, scans) = collect_connector_needs(
+            physical,
+            next_need_ordinal,
+            &common.session.optimizer_settings,
+            &effects,
+        )?;
+        return Ok(CompilerStep::Statistics(Box::new(
+            super::SqlShowStatsPlan { scans, estimates },
+        )));
+    }
     crate::planner::physical::plan_local_windows(
         &mut physical,
         common.dop_domain.requested,

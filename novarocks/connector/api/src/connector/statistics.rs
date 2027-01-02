@@ -25,7 +25,7 @@ pub use scoped_cpu::*;
 
 use novarocks_connector_types::{
     StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence, StatisticsMetricRequest,
-    StatisticsScanColumn, TableStatisticsSummary,
+    StatisticsScanColumn,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -37,9 +37,9 @@ use bytes::Bytes;
 use super::{
     CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind,
     ConnectorMetadataMaintenanceIoProfile, ConnectorMutationOperationId,
-    ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    ConnectorRetainedPayload, ConnectorTableHandle, ConnectorTableRequest, ExternalMutationEffect,
-    ExternalMutationFinalization, ExternalMutationOutcome, LocalConnectorBindingEpoch,
+    ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorRetainedPayload,
+    ConnectorTableHandle, ExternalMutationEffect, ExternalMutationFinalization,
+    ExternalMutationOutcome, LocalConnectorBindingEpoch,
 };
 
 /// Connector-neutral identity of one artifact expected from ordinary execution.
@@ -624,16 +624,6 @@ pub struct StatisticsReadRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// The summary and physical object binding come from the same metadata
-/// observation. FE policy consumers may inspect application documents through
-/// that binding without resolving the table name a second time.
-#[derive(Clone)]
-pub struct StatisticsSummaryReadResult {
-    /// None when the caller requested only the binding for policy checks.
-    pub summary: Option<TableStatisticsSummary>,
-    pub binding: super::ConnectorTableObjectBinding,
-}
-
 /// Read-only half of the FE-only statistics capability.
 pub trait StatisticsReader: Send + Sync {
     fn descriptor(&self) -> &CatalogConnectorBinding;
@@ -642,20 +632,6 @@ pub trait StatisticsReader: Send + Sync {
         &self,
         request: StatisticsReadRequest,
     ) -> Result<StatisticsEvidence, ConnectorError>;
-
-    /// Construct the same exact-generation scoped source for SQL statistics
-    /// summaries. Its original request, projection and close stay independent
-    /// of the borrowed asynchronous waiter.
-    fn prepare_scoped_summary_read(
-        &self,
-        _request: ConnectorTableRequest,
-        _original: ConnectorOriginalResultScope,
-    ) -> Result<Arc<dyn StatisticsSummaryReadOriginal>, ConnectorError> {
-        Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "connector has no scoped statistics summary source",
-        ))
-    }
 
     /// Resolve the data version from the original table and signed mutation ref.
     fn row_mutation_statistics_version(
@@ -824,32 +800,6 @@ impl ConnectorStatisticsSession {
         }
         Ok(evidence)
     }
-    pub fn prepare_scoped_summary_read(
-        &self,
-        request: ConnectorTableRequest,
-        original: ConnectorOriginalResultScope,
-    ) -> Result<Arc<dyn StatisticsSummaryReadOriginal>, ConnectorError> {
-        if request.table.catalog_name != self.descriptor.catalog_name {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "statistics summary table has a foreign lease",
-            ));
-        }
-        let source = self
-            .statistics
-            .prepare_scoped_summary_read(request, original)?;
-        if source.descriptor() != &self.descriptor
-            || source.incarnation() != self.incarnation
-            || std::any::Any::type_id(source.as_ref()) != self.scoped_cpu_source_type_id()?
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "statistics summary source has a foreign exact generation",
-            ));
-        }
-        Ok(source)
-    }
-
     pub fn collection_io_profile(
         &self,
     ) -> Result<ConnectorMetadataMaintenanceIoProfile, ConnectorError> {

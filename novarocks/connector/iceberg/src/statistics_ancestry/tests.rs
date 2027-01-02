@@ -58,7 +58,11 @@ fn summary(
     wanted: &[i32],
 ) -> Result<HashMap<i32, u64>, ConnectorError> {
     let wanted = wanted.iter().copied().collect();
-    resolve_summary_ndv_from_metadata(metadata, start, &wanted, || Ok(()))
+    resolve_summary_ndv_from_metadata(metadata, start, &wanted, || Ok(())).map(|m| {
+        m.into_iter()
+            .map(|(id, stat)| (id, stat.ndv as u64))
+            .collect()
+    })
 }
 
 fn measured(basis_snapshot_id: i64, ndv: f64) -> AncestorNdv {

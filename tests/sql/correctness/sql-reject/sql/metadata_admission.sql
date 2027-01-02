@@ -41,8 +41,8 @@ SHOW COLUMNS FROM trc7_missing_catalog.reject_ns.t;
 DESCRIBE trc7_missing_catalog.reject_ns.t;
 
 -- query 7
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SHOW STATS FOR (SELECT 1 AS id);
+-- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
+SHOW STATS FOR (SELECT * FROM trc7_missing_catalog.reject_ns.t);
 
 -- query 8
 -- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.

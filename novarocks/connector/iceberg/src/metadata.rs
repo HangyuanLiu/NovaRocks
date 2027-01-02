@@ -2050,44 +2050,6 @@ impl IcebergMetadata {
             ),
         )
     }
-    /// Summary ancestry needs complete snapshot metadata from this same original
-    /// observation; ordinary catalog projection may request refs only.
-    pub(crate) fn prepare_statistics_summary_table(
-        &self,
-        request: ConnectorTableRequest,
-    ) -> novarocks_connector_api::connector::ConnectorTablePreparationFuture<'_> {
-        self.prepare_source_table(request)
-    }
-    pub(crate) fn statistics_read_preparation_bytes() -> Result<usize, ConnectorError> {
-        fn bytes<A, B, F>(_: fn(A, B) -> F) -> usize {
-            std::mem::size_of::<F>()
-        }
-        bytes(Self::prepare_source_table_original)
-            .checked_add(std::mem::size_of::<IcebergPreparedTableFacts>())
-            .ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::Internal,
-                    "statistics preparation layout overflow",
-                )
-            })
-    }
-    pub(crate) fn statistics_read_metadata(
-        &self,
-        facts: &IcebergPreparedTableFacts,
-    ) -> Result<ConnectorTableMetadata, ConnectorError> {
-        if facts.incarnation != self.incarnation
-            || !Arc::ptr_eq(&facts.generation_owner, &self.generation_owner)
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Statistics read preparation has a foreign exact generation",
-            ));
-        }
-        with_pure_schema_creation(&facts.request.context, |creation| {
-            self.create_table_from_observation(facts.clone(), creation)
-                .map_err(metadata_creation_error)
-        })
-    }
     pub(crate) fn create_rewrite_table_borrowed(
         &self,
         facts: &IcebergPreparedTableFacts,
@@ -2108,11 +2070,6 @@ impl IcebergMetadata {
             .into());
         }
         self.create_table_from_observation(facts.clone(), creation)
-    }
-    pub(crate) fn statistics_read_physical(
-        facts: &IcebergPreparedTableFacts,
-    ) -> &crate::iceberg::table::Table {
-        &facts.loaded.table
     }
     pub(crate) fn statistics_binding_future_bytes() -> usize {
         fn bytes<A, B, C, D, E, F, G, H: std::future::Future>(
@@ -3282,12 +3239,6 @@ fn select_snapshot(
     }
 }
 
-pub(crate) fn is_metadata_table_alias(requested: &str) -> bool {
-    requested
-        .rsplit_once('$')
-        .is_some_and(|(_, suffix)| parse_metadata_table_type(suffix).is_some())
-}
-
 fn resolve_table_request(
     requested: &str,
     resolution: ConnectorTableResolution,
@@ -4126,11 +4077,10 @@ mod plan_splits_pruning_tests {
             };
             // Source capture requests complete history through its own port;
             // ordinary catalog projection retains its existing refs request.
-            for (source, expected) in [(0, crate::catalog::SnapshotLoading::Refs), (1, crate::catalog::SnapshotLoading::All), (2, crate::catalog::SnapshotLoading::All)] {
+            for (source, expected) in [(0, crate::catalog::SnapshotLoading::Refs), (1, crate::catalog::SnapshotLoading::All)] {
                 let preparation = match source {
                     0=>metadata.prepare_table(request.clone()).await,
-                    1=>metadata.prepare_source_table(request.clone()).await,
-                    _=>metadata.prepare_statistics_summary_table(request.clone()).await,
+                    _=>metadata.prepare_source_table(request.clone()).await,
                 }.unwrap();
                 let observed = with_pure_schema_creation(&request.context, |creation| metadata.create_prepared_table(preparation, creation).map_err(metadata_creation_error)).unwrap();
                 let facts = observed.source_read_facts().unwrap()

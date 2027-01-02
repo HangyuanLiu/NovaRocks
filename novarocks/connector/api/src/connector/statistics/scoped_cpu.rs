@@ -30,13 +30,6 @@ pub trait StatisticsBindingCpuSource: Send + Sync + std::any::Any + 'static {
     fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn run_binding(&self);
 }
-/// The private Connector's original table-statistics Source. A foreground read
-/// has only this named pure phase; it gains no collection/decoder capability.
-pub trait StatisticsReadCpuSource: Send + Sync + std::any::Any + 'static {
-    fn descriptor(&self) -> &CatalogConnectorBinding;
-    fn incarnation(&self) -> LocalConnectorBindingEpoch;
-    fn run_read(&self);
-}
 pub trait StatisticsSchemaCpuSource: Send + Sync + std::any::Any + 'static {
     fn descriptor(&self) -> &CatalogConnectorBinding;
     fn incarnation(&self) -> LocalConnectorBindingEpoch;
@@ -58,7 +51,6 @@ pub trait StatisticsEvidenceCpuSource: Send + Sync + std::any::Any + 'static {
 /// the FE's bound closed factory can accept it against its authentic scope.
 pub enum StatisticsCpuInput {
     Binding(Arc<dyn StatisticsBindingCpuSource>),
-    Read(Arc<dyn StatisticsReadCpuSource>),
     Schema(Arc<dyn StatisticsSchemaCpuSource>),
     Artifacts(Arc<dyn StatisticsArtifactsCpuSource>),
     Evidence(Arc<dyn StatisticsEvidenceCpuSource>),
@@ -69,7 +61,6 @@ impl StatisticsCpuInput {
     pub fn original_source_type_id(&self) -> std::any::TypeId {
         match self {
             Self::Binding(source) => std::any::Any::type_id(source.as_ref()),
-            Self::Read(source) => std::any::Any::type_id(source.as_ref()),
             Self::Schema(source) => std::any::Any::type_id(source.as_ref()),
             Self::Artifacts(source) => std::any::Any::type_id(source.as_ref()),
             Self::Evidence(source) => std::any::Any::type_id(source.as_ref()),
@@ -78,7 +69,6 @@ impl StatisticsCpuInput {
     pub fn descriptor(&self) -> &CatalogConnectorBinding {
         match self {
             Self::Binding(s) => s.descriptor(),
-            Self::Read(s) => s.descriptor(),
             Self::Schema(s) => s.descriptor(),
             Self::Artifacts(s) => s.descriptor(),
             Self::Evidence(s) => s.descriptor(),
@@ -87,7 +77,6 @@ impl StatisticsCpuInput {
     pub fn incarnation(&self) -> LocalConnectorBindingEpoch {
         match self {
             Self::Binding(s) => s.incarnation(),
-            Self::Read(s) => s.incarnation(),
             Self::Schema(s) => s.incarnation(),
             Self::Artifacts(s) => s.incarnation(),
             Self::Evidence(s) => s.incarnation(),
@@ -98,7 +87,6 @@ impl StatisticsCpuInput {
     pub fn run_original_phase(&self) {
         match self {
             Self::Binding(s) => s.run_binding(),
-            Self::Read(s) => s.run_read(),
             Self::Schema(s) => s.run_schema(),
             Self::Artifacts(s) => s.run_artifacts(),
             Self::Evidence(s) => s.run_evidence(),
@@ -115,32 +103,4 @@ pub trait StatisticsCpuPort: Send + Sync {
     fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<Result<(), ConnectorError>>;
     fn local_failure(&self) -> Option<Arc<dyn std::error::Error + Send + Sync>>;
     fn metadata_bytes(&self) -> Result<std::num::NonZeroU64, ConnectorError>;
-}
-
-/// A borrowed waiter never owns the original request, partial projection or
-/// final summary. The admitted Action keeps this same Source independently,
-/// including its named pure CPU phase and original close obligation.
-pub trait StatisticsSummaryReadOriginal: Send + Sync + std::any::Any {
-    fn descriptor(&self) -> &CatalogConnectorBinding;
-    fn incarnation(&self) -> LocalConnectorBindingEpoch;
-    /// Bind the table once and share its top-level fields with the coordinator
-    /// before it authorizes SHOW STATS. None means the original already holds
-    /// a terminal failure, retrievable through take_result_in.
-    fn prepare(
-        self: Arc<Self>,
-        metadata: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
-    ) -> StatisticsSessionFuture<'static, Option<arrow_schema::Fields>>;
-    /// Complete the authorized read on the prepared table. A disabled
-    /// statistics request returns only the binding without reading files.
-    fn read(
-        self: Arc<Self>,
-        statistics_enabled: bool,
-        cpu: Arc<dyn StatisticsCpuPort>,
-        metadata: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
-    ) -> StatisticsSessionFuture<'static, ()>;
-    fn close_original(&self) -> Result<(), ConnectorError>;
-    fn take_result_in(
-        &self,
-        target: &mut Option<Result<StatisticsSummaryReadResult, ConnectorError>>,
-    ) -> Result<(), ConnectorError>;
 }

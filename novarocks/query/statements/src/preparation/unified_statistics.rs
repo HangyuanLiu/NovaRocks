@@ -41,8 +41,7 @@ use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorTableHandle, LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
-    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
-    StatisticsMetricRequest,
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricRequest,
 };
 
 /// Application-side classification of a statistics read that cannot be
@@ -89,7 +88,7 @@ struct ResolvedCacheKey {
     incarnation: LocalConnectorBindingEpoch,
     table_payload: Bytes,
     data_version: StatisticsDataVersion,
-    metrics: Vec<StatisticsMetric>,
+    metrics: StatisticsMetricRequest,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -99,7 +98,7 @@ struct ArtifactCacheKey {
     table_payload: Bytes,
     data_version: StatisticsDataVersion,
     evidence_revision: StatisticsEvidenceRevision,
-    metrics: Vec<StatisticsMetric>,
+    metrics: StatisticsMetricRequest,
 }
 
 /// A small in-process cache only for immutable, revision-addressed response
@@ -126,7 +125,7 @@ impl UnifiedStatisticsResolver {
             incarnation: table.incarnation,
             table_payload: table.table.payload().clone(),
             data_version: table.data_version.clone(),
-            metrics: metrics.metrics().to_vec(),
+            metrics: metrics.clone(),
         };
         let evidence = statistics
             .read_statistics_async(StatisticsReadRequest {
@@ -191,7 +190,7 @@ mod tests {
     use novarocks_connector_api::connector::StatisticsReader;
     use novarocks_connector_types::{CatalogConnectorBinding, CatalogName, ConnectorName};
     use novarocks_connector_types::{
-        StatisticsEvidenceRevision, StatisticsMetricState, StatisticsRowCoverage,
+        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricState, StatisticsRowCoverage,
     };
 
     use super::*;

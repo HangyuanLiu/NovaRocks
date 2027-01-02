@@ -22,9 +22,7 @@ use std::sync::Arc;
 use novarocks_catalog_types::schema::SqlType;
 use novarocks_connector_types::ConnectorPartitionTransform;
 use novarocks_sql::semantic::command::CommandLiteral;
-use novarocks_sql::semantic::{
-    CatalogSqlCommand, IcebergPartitionFieldExpr, ObjectName, StatisticsSqlCommand,
-};
+use novarocks_sql::semantic::{CatalogSqlCommand, IcebergPartitionFieldExpr, ObjectName};
 use novarocks_sql_parser::{ParserError, ast::TrinoStatement};
 
 use crate::admitted_query_context::RequestContext;
@@ -150,10 +148,6 @@ impl ProductCommandRouter {
                 self.catalog
                     .execute(*command, request_context, command_context)
             }
-            ProductSqlCommand::Statistics(command) => {
-                self.statistics
-                    .execute(command, request_context, command_context)
-            }
         }
     }
 }
@@ -166,7 +160,6 @@ impl ProductCommandRouter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProductSqlCommand {
     Catalog(Box<CatalogSqlCommand>),
-    Statistics(StatisticsSqlCommand),
 }
 
 /// Lowers one parser-admitted command family to its closed semantic value.

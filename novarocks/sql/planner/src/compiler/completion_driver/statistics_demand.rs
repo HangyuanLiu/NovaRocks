@@ -30,7 +30,7 @@ use crate::optimizer::cte_rewrite::shared_producer;
 use crate::optimizer::statistics_demand::{Choices, Reason, may_expose_join};
 use crate::planner::logical::{LogicalPlanKind as Kind, LogicalPlanNode};
 use crate::planner::table::{ScanSource, SqlScanKind, TableDef};
-use crate::planning::statistics_bounds::statistics_metrics;
+use crate::planning::statistics_bounds::requested_metrics;
 
 pub(super) struct Completion {
     pub(super) needs: Box<[StatisticsNeed]>,
@@ -241,7 +241,10 @@ pub(super) fn collect(
         }
         let demand = demands.get_mut(&source.binding).expect("indexed scan");
         let statement = common.is_show
-            || common.display_intent == super::SqlDisplayIntent::Io
+            || matches!(
+                common.display_intent,
+                super::SqlDisplayIntent::Io | super::SqlDisplayIntent::Statistics
+            )
             || !matches!(common.intent, SqlCompileIntent::Query);
         if source.pushdown == novarocks_connector_types::RelationPushdown::PartitionSelection {
             if statement
@@ -316,10 +319,12 @@ pub(super) fn collect(
         next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
             SqlCompileError::Compilation("statistics completion need identity overflow".to_string())
         })?;
+        let display = common.display_intent == super::SqlDisplayIntent::Statistics;
         needs.push(
-            StatisticsNeed::try_new(id, binding, statistics_metrics(&table.columns))
+            StatisticsNeed::try_new(id, binding, requested_metrics(&table.columns, display))
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
-                .with_join_estimate(reasons.contains(&Reason::ConnectorJoin)),
+                .with_join_estimate(reasons.contains(&Reason::ConnectorJoin))
+                .for_display(display),
         );
     }
     Ok(Completion {

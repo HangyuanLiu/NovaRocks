@@ -106,7 +106,6 @@ enum CpuBody {
         result: Option<Result<crate::iceberg::spec::ManifestList, ConnectorError>>,
     },
     ReadSnapshot(scoped_snapshot::SnapshotBody),
-    Read(Box<scoped_read::ReadBody>),
     MetadataBinding {
         connector: IcebergMetadata,
         facts: crate::metadata::IcebergPreparedTableFacts,
@@ -545,7 +544,6 @@ impl IcebergMetadataCpuOriginal {
                         .map_err(scoped_snapshot::raw_read_failure),
                 );
             }
-            CpuBody::Read(body) => body.run(),
             CpuBody::ReadSnapshot(body) => body.run(),
             CpuBody::MetadataBinding {
                 connector,
@@ -825,25 +823,6 @@ pub(super) fn known_source_bytes() -> Result<usize, ConnectorError> {
     Ok(statistics.max(metadata_cpu_source_bytes()?))
 }
 
-impl novarocks_connector_api::connector::StatisticsReadCpuSource for IcebergMetadataCpuOriginal {
-    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
-        self.incarnation
-    }
-    fn run_read(&self) {
-        {
-            let body = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            assert!(
-                matches!(&body.as_ref().expect("original read CPU source").body,CpuBody::Read(read) if matches!(read.phase,2|3)),
-                "Statistics Read input cannot send another metadata/product phase"
-            );
-        }
-        self.run();
-    }
-}
-
 impl crate::catalog::listing_admission::ListingOriginalError for IcebergMetadataCpuOriginal {
     fn selected_error(&self) -> Option<ConnectorError> {
         // A loaned body has not published a result at this same mutex. Do not
@@ -881,7 +860,6 @@ impl novarocks_connector_api::connector::ConnectorMetadataCpuSource for IcebergM
                         | CpuBody::Compaction(_)
                         | CpuBody::OrphanDecode(_)
                         | CpuBody::RetainedPartitionSpecs(_)
-                ) || matches!(&body.as_ref().unwrap().body,CpuBody::Read(read) if read.phase<=1
                 ),
                 "metadata source cannot send a Statistics product phase"
             );
@@ -896,25 +874,19 @@ pub(crate) fn metadata_cpu_source_bytes() -> Result<usize, ConnectorError> {
     let header = arc_layout(std::alloc::Layout::new::<IcebergMetadataCpuOriginal>())
         .map_err(|_| internal("metadata source layout overflow"))?
         .size();
-    let reader = scoped_snapshot::reader_backing_bytes()?
-        .max(IcebergMetadata::statistics_read_preparation_bytes()?);
+    let reader = scoped_snapshot::reader_backing_bytes()?;
     let error = scoped_read::error_backing_bytes()?;
-    // One actual parent Source keeps its owned body through every phase.
-    // Read and prepared-source bodies are mutually exclusive; the nested
-    // snapshot Source owns neither parent packet.
-    let parent_body = std::mem::size_of::<scoped_read::ReadBody>()
-        .max(std::mem::size_of::<
-            crate::catalog_control::catalog_mutation::create_cpu::Work,
-        >())
-        .max(std::mem::size_of::<DiscoveryWork>())
-        .max(std::mem::size_of::<scoped_prepared_source::Work>())
-        .max(std::mem::size_of::<scoped_prepared_split::Work>())
-        .max(std::mem::size_of::<
-            crate::catalog_control::metadata_maintenance::expiry_metadata::Work,
-        >())
-        .max(std::mem::size_of::<
-            crate::catalog_control::views::async_listing::Work,
-        >());
+    let parent_body =
+        std::mem::size_of::<crate::catalog_control::catalog_mutation::create_cpu::Work>()
+            .max(std::mem::size_of::<DiscoveryWork>())
+            .max(std::mem::size_of::<scoped_prepared_source::Work>())
+            .max(std::mem::size_of::<scoped_prepared_split::Work>())
+            .max(std::mem::size_of::<
+                crate::catalog_control::metadata_maintenance::expiry_metadata::Work,
+            >())
+            .max(std::mem::size_of::<
+                crate::catalog_control::views::async_listing::Work,
+            >());
     header
         .checked_mul(2)
         .and_then(|n| n.checked_add(parent_body))

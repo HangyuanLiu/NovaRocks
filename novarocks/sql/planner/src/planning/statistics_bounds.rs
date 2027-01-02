@@ -27,6 +27,10 @@ use std::sync::Arc;
 
 /// Request facts in binding order, retaining columns without comparable bounds.
 pub fn statistics_metrics(columns: &[ColumnDef]) -> Box<[StatisticsMetric]> {
+    requested_metrics(columns, false)
+}
+
+pub(crate) fn requested_metrics(columns: &[ColumnDef], display: bool) -> Box<[StatisticsMetric]> {
     let mut metrics = Vec::with_capacity(1 + columns.len().saturating_mul(5));
     metrics.push(StatisticsMetric::RowCount);
     for column in columns {
@@ -34,7 +38,13 @@ pub fn statistics_metrics(columns: &[ColumnDef]) -> Box<[StatisticsMetric]> {
         metrics.push(StatisticsMetric::NullCount {
             column: Arc::clone(&name),
         });
-        if MetricScale::bounds(column).is_some() {
+        if MetricScale::bounds(column).is_some()
+            || (display
+                && matches!(
+                    column.data_type,
+                    DataType::Boolean | DataType::Decimal128(..) | DataType::Decimal256(..)
+                ))
+        {
             metrics.push(StatisticsMetric::Minimum {
                 column: Arc::clone(&name),
             });

@@ -26,7 +26,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
-use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
+use novarocks_sql::semantic::CatalogSqlCommand;
 
 use crate::admitted_query_context::RequestContext;
 use crate::protocol_delivery::QuerySessionOutput;
@@ -687,19 +687,6 @@ pub trait StatisticsCommandConsumer: Send + Sync + 'static {
         request: &RequestContext,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, CommandError>;
-    fn prepare_statement_action(
-        &self,
-        command: StatisticsSqlCommand,
-        request_context: RequestContext,
-        command_context: CommandContext,
-    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, CommandError>;
-
-    fn execute(
-        &self,
-        command: StatisticsSqlCommand,
-        request_context: RequestContext,
-        command_context: CommandContext,
-    ) -> CommandFuture;
 }
 
 #[cfg(test)]

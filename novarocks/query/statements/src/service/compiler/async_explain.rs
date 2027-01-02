@@ -37,6 +37,7 @@ pub enum PreparedAsyncExplain {
     Json(String),
     LogicalJson(String),
     Valid,
+    Statistics(novarocks_sql::compiler::SqlOutputEstimates),
     Lines(Vec<String>),
     Profile(Box<PreparedAsyncProfile>),
 }
@@ -46,6 +47,7 @@ pub use crate::planning_cpu::PreparedAsyncProfile;
 enum ExplainTarget {
     Validate,
     Io,
+    Statistics,
     DistributedJson { logical: bool },
     Plan(ExplainLevel),
 }
@@ -97,6 +99,7 @@ impl CoordinatorQueryCompiler {
             }
             ExplainInputMode::Validate => ExplainTarget::Validate,
             ExplainInputMode::Io => ExplainTarget::Io,
+            ExplainInputMode::Statistics => ExplainTarget::Statistics,
             ExplainInputMode::DistributedJson { logical } => {
                 ExplainTarget::DistributedJson { logical }
             }
@@ -209,6 +212,19 @@ impl CoordinatorQueryCompiler {
                             PreparedAsyncExplain::Json(body)
                         }
                     }));
+            }
+            if matches!(target, ExplainTarget::Statistics) {
+                return Ok(connector_source
+                    .statistics_in(
+                        authorized,
+                        workers,
+                        scope,
+                        planning_cpu.as_ref(),
+                        bindings.as_ref(),
+                    )
+                    .await?
+                    .map(PreparedAsyncExplain::Statistics)
+                    .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)));
             }
             if matches!(target, ExplainTarget::Io) {
                 let io = match connector_source
@@ -510,7 +526,9 @@ impl CoordinatorQueryCompiler {
                 crate::preparation::physical_encoding::mint_plan_version(),
                 execution.sql_statement_input(query, true),
                 match target {
-                    ExplainTarget::Validate | ExplainTarget::Io => SqlCompileIntent::Query,
+                    ExplainTarget::Validate | ExplainTarget::Io | ExplainTarget::Statistics => {
+                        SqlCompileIntent::Query
+                    }
                     ExplainTarget::DistributedJson { .. } => SqlCompileIntent::Explain {
                         level: ExplainLevel::Normal,
                         analyze: false,

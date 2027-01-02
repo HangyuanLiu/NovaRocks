@@ -72,14 +72,15 @@ SHOW STATS FOR ice_rest.trc_stats_${uuid0}.sample_rows;
 SHOW STATS FOR ice_rest.trc_stats_${uuid0}.no_such_table;
 
 -- query 12
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW STATS FOR system.metadata.materialized_views;
 
 -- query 13
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW STATS FOR (SELECT 1);
 
 -- query 14
+SHOW STATS FOR (SELECT k AS x, only_null AS x FROM ice_rest.trc_stats_${uuid0}.sample_rows);
+
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.trc_stats_${uuid0}.empty_rows ;

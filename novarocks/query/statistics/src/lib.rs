@@ -27,10 +27,7 @@ type StatisticsBindings = novarocks_query::preparation::bindings::BindingScope<
 >;
 pub mod command;
 
-pub mod show_stats;
-
 pub mod application;
 pub mod attempt_executor;
 pub mod publication;
-pub mod read;
 pub mod service;

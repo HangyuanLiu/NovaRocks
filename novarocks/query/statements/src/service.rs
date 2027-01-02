@@ -54,6 +54,9 @@ impl QueryFamily {
             TrinoQueryAction::DistributedJson { query, logical } => Self::Explain(
                 compiler::ExplainInput::distributed_json(Box::new(query), logical),
             ),
+            TrinoQueryAction::ShowStats(query) => {
+                Self::Explain(compiler::ExplainInput::statistics(Box::new(query)))
+            }
             TrinoQueryAction::Io(query) => {
                 Self::Explain(compiler::ExplainInput::io(Box::new(query)))
             }
@@ -131,6 +134,7 @@ use std::{pin::Pin, sync::Arc, time::Instant};
 pub mod explain_action;
 pub mod query_session_action;
 pub mod read_action;
+mod show_stats;
 /// Capture the effective session settings before physical submission.
 pub fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
     QueryOptions {
@@ -336,7 +340,7 @@ pub fn preparation_plan(
 pub fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QueryServiceError> {
     use StatementKind::*;
     use StatementOutputShape::{Empty, ResultSet};
-    use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
+    use novarocks_sql::semantic::CatalogSqlCommand;
     match command {
         ProductSqlCommand::Catalog(command) => {
             let plan = match command.as_ref() {
@@ -359,12 +363,6 @@ pub fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QuerySer
             };
             Ok(plan)
         }
-        ProductSqlCommand::Statistics(StatisticsSqlCommand::ShowStats { .. }) => {
-            Ok(CommandPlan::local(ShowStats, ResultSet))
-        }
-        _ => Err(internal_error(
-            "Product admission returned an unclassified command",
-        )),
     }
 }
 

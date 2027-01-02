@@ -81,12 +81,7 @@ impl ClosedCreatorInput {
     }
     pub(super) fn take_read_result_in(
         &mut self,
-        target: &mut Option<
-            Result<
-                novarocks_sql::compiler::ConnectorReadFact,
-                super::super::connector_read_facts::ConnectorReadError,
-            >,
-        >,
+        target: &mut Option<super::super::connector_read_facts::ConnectorCreatorResult>,
     ) -> Result<(), &'static str> {
         match self {
             Self::Read(input) => input.take_result_in(target),
@@ -94,11 +89,6 @@ impl ClosedCreatorInput {
         }
     }
 }
-
-type StatisticsReadCpuPorts = (
-    Arc<dyn StatisticsCpuPort>,
-    Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
-);
 
 impl InternalResultCpu {
     /// Reuse the existing unqualified creator fixture only for linear custody
@@ -258,7 +248,6 @@ struct CreatorPortState {
 #[derive(Clone)]
 pub(super) enum CreatorCpuMode {
     InternalConnector,
-    ForegroundRead,
     ConnectorMetadata,
     RewriteBound {
         cohort: std::any::TypeId,
@@ -409,60 +398,6 @@ impl InternalResultCpu {
             }),
         }))
     }
-    pub fn statistics_read_cpu_ports(
-        &self,
-        scope: &StatementContext,
-        window: ResultWindowAlias,
-        lease: &ConnectorStatisticsSession,
-        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-        cancellation: QueryCancellationView,
-        runtime: tokio::runtime::Handle,
-        wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<StatisticsReadCpuPorts, StatementError> {
-        if !window.belongs_to(scope.results())
-            || !matches!(
-                window.class(),
-                ResultWindowClass::Local | ResultWindowClass::Client
-            )
-        {
-            return Err(StatementError::Conflict);
-        }
-        scope.check()?;
-        let _ = self.connector_creator_source(scope)?;
-        let (key, source_type) = planning
-            .binding()
-            .metadata()
-            .connector_metadata_cpu_author()
-            .ok_or(StatementError::InvalidConfig(
-                "selected metadata CPU author is unsupported",
-            ))?;
-        if key.catalog_name != lease.descriptor().catalog_name
-            || key.incarnation != lease.incarnation()
-            || lease
-                .scoped_cpu_source_type_id()
-                .map_err(|_| StatementError::Conflict)?
-                != source_type
-        {
-            return Err(StatementError::Conflict);
-        }
-        let source = Arc::new(ScopedConnectorCreatorCpu {
-            cpu: self.clone(),
-            scope: scope.clone(),
-            window,
-            descriptor: lease.descriptor().clone(),
-            incarnation: lease.incarnation(),
-            source_type,
-            mode: CreatorCpuMode::ForegroundRead,
-            control: cancellation,
-            runtime,
-            wake,
-            state: std::sync::Mutex::new(CreatorPortState {
-                job: None,
-                busy: false,
-            }),
-        });
-        Ok((source.clone(), source))
-    }
     pub fn statistics_port_metadata_bytes_for_composition() -> Result<NonZeroU64, StatementError> {
         use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let bytes = arc_layout(std::alloc::Layout::new::<ScopedConnectorCreatorCpu>())
@@ -557,14 +492,6 @@ impl StatisticsCpuPort for ScopedConnectorCreatorCpu {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "Statistics input cannot use a Rewrite-only CPU source",
-            ));
-        }
-        if matches!(self.mode, CreatorCpuMode::ForegroundRead)
-            && !matches!(source, StatisticsCpuInput::Read(_))
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "foreground read CPU cannot dispatch a Statistics collection/binding phase",
             ));
         }
         if source.original_source_type_id() != self.source_type
@@ -720,9 +647,7 @@ impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for ScopedConn
         })?;
         if !matches!(
             self.mode,
-            CreatorCpuMode::ForegroundRead
-                | CreatorCpuMode::ConnectorMetadata
-                | CreatorCpuMode::RewriteBound { .. }
+            CreatorCpuMode::ConnectorMetadata | CreatorCpuMode::RewriteBound { .. }
         ) || original.original_source_type_id() != self.source_type
             || original.descriptor() != &self.descriptor
             || original.incarnation() != self.incarnation

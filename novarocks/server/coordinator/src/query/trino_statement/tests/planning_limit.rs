@@ -38,9 +38,9 @@ use novarocks_connector_api::connector::{
     ConnectorMaterializationError, ConnectorMetadataCpuPort,
     ConnectorMetadataMaintenanceIoGeometry, ConnectorOriginalResultScope, ConnectorPlanningContext,
     ConnectorProcessLocalPayload, ConnectorRowMutationCurrent, ConnectorStatistics,
-    ConnectorTableMetadata, ConnectorTableRequest, ExternalMutationEvidence, FullKeyedDocumentView,
+    ConnectorTableMetadata, ExternalMutationEvidence, FullKeyedDocumentView,
     MaterializationContext, NormalizedCatalogProperties, StatisticsCollection,
-    StatisticsReadRequest, StatisticsReader, StatisticsSummaryReadOriginal, UnknownCommitEvidence,
+    StatisticsReadRequest, StatisticsReader, UnknownCommitEvidence,
     read_stack::{
         ConnectorDeleteConditionOutcome, ConnectorDeleteTargetFacts,
         ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
@@ -270,13 +270,6 @@ impl StatisticsReader for GatedStatistics {
         request: StatisticsReadRequest,
     ) -> Result<StatisticsEvidence, ConnectorError> {
         self.0.read_statistics(request)
-    }
-    fn prepare_scoped_summary_read(
-        &self,
-        request: ConnectorTableRequest,
-        original: ConnectorOriginalResultScope,
-    ) -> Result<Arc<dyn StatisticsSummaryReadOriginal>, ConnectorError> {
-        self.0.prepare_scoped_summary_read(request, original)
     }
     fn row_mutation_statistics_version(
         &self,

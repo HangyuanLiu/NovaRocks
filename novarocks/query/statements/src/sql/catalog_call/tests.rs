@@ -78,9 +78,7 @@ fn command(sql: &str) -> Result<CatalogSqlCommand, QueryServiceError> {
             let admission = product_plan(&product)?.admission;
             assert_eq!(admission.kind, StatementKind::RenameTable);
             assert_eq!(admission.shape, StatementOutputShape::Empty);
-            let ProductSqlCommand::Catalog(command) = product else {
-                panic!("expected a catalog command")
-            };
+            let ProductSqlCommand::Catalog(command) = product;
             Ok(*command)
         }
         Action::Prepare(preparation) => {

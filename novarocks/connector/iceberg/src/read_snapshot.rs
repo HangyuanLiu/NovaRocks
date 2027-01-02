@@ -807,7 +807,7 @@ pub(crate) async fn make_scoped_read_snapshot(
             )
             .await?
         }
-        SnapshotReadKind::Statistics | SnapshotReadKind::Rewrite => {
+        SnapshotReadKind::Rewrite => {
             observe_read_files_original::<FrozenScopedDataFileProjection>(
                 &table,
                 domain,

@@ -864,61 +864,13 @@ pub(crate) fn filter_statistics(
         filter::evaluate(arena, &input.columns, None, &evidence.conjuncts, work)?;
     stats.output_row_count = input.cost_rows;
     stats.row_count_confidence = input.confidence;
+    stats.reported_scan_rows = None;
     stats.grounded_rows = input.grounded_rows;
     stats.column_statistics = input.columns.clone();
     filter::publish(&mut stats, cost, grounded);
     work.flush()?;
     stats.filter = Some(Arc::new(evidence));
     Ok(stats)
-}
-
-/// Project a filter for a statistics display. Costing floors small row
-/// estimates and substitutes a ratio for missing facts. Neither convention
-/// describes the output of a query. Keep only complete grounded estimates.
-pub(crate) fn estimate_output_filter(
-    arena: &ScalarArena,
-    mut input: Statistics,
-    predicates: &[ScalarId],
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<Statistics>, SqlCompileError> {
-    if input.grounded_rows.value() == Some(0.) {
-        return Ok(Some(input));
-    }
-    let mut conjuncts = Vec::new();
-    for &predicate in predicates {
-        flatten_and_scalar(arena, predicate, &mut conjuncts, work)?;
-    }
-    let mut ids = Vec::new();
-    for id in conjuncts {
-        if super::scalar_expr::is_true_literal(arena, id, work.control())? {
-            continue;
-        }
-        if matches!(arena.node(id), ScalarNode::Literal(l) if matches!(l.0, LiteralValue::Bool(false) | LiteralValue::Null))
-            || matches!(arena.node(id), ScalarNode::Constant(_))
-        {
-            input.grounded_rows = GroundedRows::Known(0.);
-            return Ok(Some(input));
-        }
-        ids.push(id);
-    }
-    if ids.is_empty() {
-        return Ok(Some(input));
-    }
-    let (_, estimate) = filter::evaluate(arena, &input.column_statistics, None, &ids, work)?;
-    if !estimate.complete {
-        return Ok(None);
-    }
-    input.grounded_rows = input.grounded_rows.map(|rows| rows * estimate.ratio);
-    for (id, stat) in &mut input.column_statistics {
-        work.step()?;
-        if let Some(facts) = estimate.columns.get(id) {
-            stat.grounded = *facts;
-        } else if estimate.ratio < 1. {
-            // A filter on another column does not establish which extrema survive.
-            stat.grounded.bounds = None;
-        }
-    }
-    Ok(Some(input))
 }
 
 struct Selectivity {
@@ -1462,7 +1414,7 @@ fn values_column_statistics_scalar(
                 nulls_fraction: nulls as f64 / row_count,
                 width: ColumnWidth::for_type(column.value_type.data_type()),
                 grounded: GroundedColumn {
-                    ndv: Some(distinct.len().max(1) as f64),
+                    ndv: Some(distinct.len() as f64),
                     bounds: min.zip(max),
                     nulls: Some(nulls as f64 / row_count),
                 },
@@ -2105,7 +2057,7 @@ pub(crate) fn derive_scan(
             reported_scan_rows,
             output_row_count: rows,
             row_count_confidence: confidence,
-            grounded_rows: GroundedRows::known(rows),
+            grounded_rows: GroundedRows::known(table.row_count as f64),
             column_statistics: scan
                 .columns
                 .iter()
@@ -2131,7 +2083,7 @@ pub(crate) fn derive_scan(
         stats.output_row_count = (stats.output_row_count * kept).max(1.);
         stats.row_count_confidence = Confidence::Estimated;
         if stats.grounded_rows.value().is_some() {
-            stats.grounded_rows = GroundedRows::known(stats.output_row_count);
+            stats.grounded_rows = stats.grounded_rows.map(|n| n * kept);
         }
     }
     let rows = stats.output_row_count;

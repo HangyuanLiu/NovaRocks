@@ -56,6 +56,7 @@ mod hive_scan_fixture;
 mod hive_scan_statistics;
 mod hive_show_create;
 mod hive_split_pressure;
+mod hive_stats_visibility;
 mod hive_storage_roles;
 mod hive_temporal_files;
 mod iceberg_cache_affinity;
@@ -229,6 +230,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_nested_projection::HiveNestedProjection>::default());
     scenarios.push(Box::<hive_temporal_files::HiveTemporalFiles>::default());
     scenarios.push(Box::<hive_scan_statistics::ScanStatistics>::default());
+    scenarios.push(Box::<hive_stats_visibility::StatsVisibility>::default());
     scenarios.push(Box::<hive_parquet_pruning::HiveParquetPruning>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_metadata_queries::MetadataQueries>::default());

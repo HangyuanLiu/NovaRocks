@@ -217,15 +217,10 @@ pub enum IcebergReferenceKindSql {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StatisticsSqlCommand {
-    AnalyzeTable {
-        table: ObjectName,
-        /// Absence selects all columns. An explicit empty list remains explicit.
-        columns: Option<Vec<String>>,
-    },
-    ShowStats {
-        table: ObjectName,
-    },
+pub struct StatisticsSqlCommand {
+    pub table: ObjectName,
+    /// Absence selects all columns. An explicit empty list remains explicit.
+    pub columns: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

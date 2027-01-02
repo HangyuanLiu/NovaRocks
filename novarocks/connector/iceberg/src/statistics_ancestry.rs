@@ -282,7 +282,7 @@ pub(crate) fn resolve_summary_ndv_from_metadata(
     current_snapshot_id: i64,
     field_ids: &BTreeSet<i32>,
     active: impl FnMut() -> Result<(), ConnectorError>,
-) -> Result<HashMap<i32, u64>, ConnectorError> {
+) -> Result<HashMap<i32, AncestorNdv>, ConnectorError> {
     let nearest = nearest_sketches(
         metadata,
         current_snapshot_id,
@@ -297,7 +297,15 @@ pub(crate) fn resolve_summary_ndv_from_metadata(
     Ok(nearest
         .found
         .into_iter()
-        .filter_map(|(field, (_, ndv))| Some((field, ndv?)))
+        .filter_map(|(field, (sketch, ndv))| {
+            Some((
+                field,
+                AncestorNdv {
+                    basis_snapshot_id: sketch.snapshot_id,
+                    ndv: ndv? as f64,
+                },
+            ))
+        })
         .collect())
 }
 

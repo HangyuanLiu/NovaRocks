@@ -21,6 +21,8 @@ use tokio::{
     runtime::Runtime,
 };
 
+pub(super) mod statistics;
+
 pub(super) const READERS: [&str; 4] = ["list", "read-a", "read-b", "read-c"];
 
 pub(super) fn declaration(file: &str) -> ScenarioDeclaration {

@@ -416,7 +416,7 @@ fn automatic_connector_join_is_an_independent_statistics_consumer() {
                     .collect::<Vec<_>>(),
                 [binding(41), binding(42)]
             );
-            assert!(needs.iter().all(StatisticsNeed::needs_join_estimate));
+            assert!(needs.iter().all(StatisticsNeed::needs_statement_estimate));
         } else {
             assert!(!wants);
         }

@@ -710,7 +710,7 @@ impl TableStatistics {
                 stat.grounded.bounds =
                     measured(&base_column.min_value).zip(measured(&base_column.max_value));
                 stat.grounded.nulls = measured(&base_column.nulls_fraction);
-                stat.grounded.ndv = measured(&base_column.ndv).filter(|v| *v > 0.);
+                stat.grounded.ndv = measured(&base_column.ndv).filter(|v| *v >= 0.);
                 if let StatValue::Known { value, .. } = base_column.min_value {
                     stat.min_value = value;
                 }
@@ -739,6 +739,9 @@ impl TableStatistics {
                     _ => Kind::Complex,
                 };
                 let size = kind.estimate_column_size(bytes, row_count, nulls, stat.grounded.ndv);
+                if row_count > 0 && stat.grounded.nulls.is_none() && stat.grounded.ndv.is_some() {
+                    stat.grounded.nulls = size.null_fraction;
+                }
                 stat.nulls_estimated =
                     matches!(base_column.nulls_fraction, StatValue::Known { .. })
                         || size.null_fraction.is_some();

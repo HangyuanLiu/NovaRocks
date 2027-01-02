@@ -416,20 +416,6 @@ async fn build_coordinator_role_products(
 
     let statistics_connector_control = Arc::clone(&connector_control)
         as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>;
-    let statistics_completion = crate::query_execution::completion_facts::CompletionFactOwners::new(
-        apply_operations_bytes,
-        catalog_service.clone(),
-        Some(catalog_application.clone()),
-        connector_control_host.clone(),
-        unified_statistics.clone(),
-        mv_rewrite_index.clone(),
-        mv_storage_observation.clone(),
-        host.dispatch_executor(),
-        host.connector_blocking_io_supervisor(),
-        view_service.clone(),
-        system_relations.clone(),
-        host.required_constant_interpreter(),
-    );
     let statistics_statement_executor = core_capabilities::statistics_attempt_executor(
         core_capabilities::StatisticsAttemptExecutorPorts::new(
             logical_execution_launcher.clone(),
@@ -449,26 +435,10 @@ async fn build_coordinator_role_products(
             connector_control_host.access_control(),
         ),
     );
-    let statistics_read = novarocks_statistics::read::StatisticsReadService::new(
-        statistics_target_resolver.clone(),
-        host.connector_blocking_io_supervisor(),
-        Handle::current(),
-        view_service.clone(),
-        novarocks_mv::domain::iceberg_guard::is_materialized_view_documents,
-    )
-    .with_planning(
-        statistics_completion
-            .with_mv_view_functions(function_catalog.clone(), host.constant_policy()),
-        host.dispatch_executor(),
-        function_catalog.clone(),
-        host.required_constant_interpreter(),
-        host.constant_policy(),
-    );
     let statistics_application = Arc::new(
         novarocks_statistics::service::CoordinatorStatisticsApplicationPort::new(
             statistics_target_resolver,
             statistics_statement_executor,
-            statistics_read,
         ),
     );
     // No fallible product construction follows these transfers. Keeping them

@@ -337,14 +337,10 @@ impl Context {
                 batch.submit(self, Phase::Physical(Box::new(tree)), control)
             }
             Phase::Physical(tree) => {
-                let physical = crate::planner::optimizer_bridge::to_physical_plan(&tree, control)?;
-                self.root
-                    .domains(&physical.output_columns)
-                    .map_err(SqlCompileError::Compilation)?;
                 let plan = OptimizedPhysicalPlan {
                     functions: self.common.functions.clone(),
                     root_semantics: self.root,
-                    physical,
+                    tree: &tree,
                 };
                 connector_or_ready_step(self.common, plan, self.filters, self.next, control)
             }

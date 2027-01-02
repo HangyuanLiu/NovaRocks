@@ -31,16 +31,13 @@ impl AnalyzePropertyCpuInput {
                 )
             })?;
         let mut constants = self.context.constant_port();
-        let StatisticsSqlCommand::AnalyzeTable { columns, .. } = prepare_trino_analyze(
+        let StatisticsSqlCommand { columns, .. } = prepare_trino_analyze(
             &self.source,
             &self.syntax,
             &declarations,
             &mut constants,
             &self.context.control,
-        )?
-        else {
-            unreachable!("ANALYZE prepares a single statistics column intent");
-        };
+        )?;
         Ok(match columns {
             None => StatisticsColumnIntent::AllColumns,
             Some(columns) => StatisticsColumnIntent::Explicit(columns),

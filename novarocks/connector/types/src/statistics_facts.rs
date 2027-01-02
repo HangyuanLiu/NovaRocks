@@ -89,8 +89,9 @@ pub enum StatisticsMetric {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct StatisticsMetricRequest {
+    display: bool,
     metrics: Vec<StatisticsMetric>,
 }
 
@@ -123,7 +124,21 @@ impl StatisticsMetricRequest {
                 ));
             }
         }
-        Ok(Self { metrics })
+        Ok(Self {
+            metrics,
+            display: false,
+        })
+    }
+
+    /// SHOW STATS can report partial file metrics. Keep this request distinct
+    /// from one that must cover every file for ordinary planning.
+    pub fn for_display(mut self) -> Self {
+        self.display = true;
+        self
+    }
+
+    pub fn is_display(&self) -> bool {
+        self.display
     }
 
     pub fn metrics(&self) -> &[StatisticsMetric] {
@@ -220,6 +235,9 @@ impl StatisticsInterval {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StatisticsMetricValue {
+    /// A display bound already converted to the SQL statistics coordinate.
+    /// Dates are days, local timestamps microseconds and instants milliseconds.
+    Coordinate(f64),
     U64(u64),
     I64(i64),
     F64(f64),
@@ -467,28 +485,6 @@ pub enum StatisticsSummaryColumnType {
     Time,
     Uuid,
     Complex,
-}
-
-/// Raw optional manifest and registered-Puffin facts for one visible top-level
-/// column. Missing optional file metrics remain unknown; counts are physical
-/// and do not subtract delete files. Bounds use the source type's statistics
-/// representation: ordinary timestamps in microseconds, zoned ones in millis.
-#[derive(Clone, Debug)]
-pub struct StatisticsSummaryColumn {
-    pub name: Arc<str>,
-    pub value_type: novarocks_scalar_types::FunctionValueType,
-    pub column_type: StatisticsSummaryColumnType,
-    pub null_count: Option<u64>,
-    pub column_size: Option<u64>,
-    pub lower_bound: Option<f64>,
-    pub upper_bound: Option<f64>,
-    pub ndv: Option<u64>,
-}
-
-#[derive(Clone, Debug)]
-pub struct TableStatisticsSummary {
-    pub row_count: u64,
-    pub columns: Vec<StatisticsSummaryColumn>,
 }
 
 fn metric_column(metric: &StatisticsMetric) -> Option<&str> {

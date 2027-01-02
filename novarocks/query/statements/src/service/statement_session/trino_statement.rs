@@ -119,6 +119,7 @@ impl CoordinatorQuerySession {
                         TrinoQueryAction::Read(_) | TrinoQueryAction::Show(_) => {
                             StatementKind::Query
                         }
+                        TrinoQueryAction::ShowStats(_) => StatementKind::ShowStats,
                         TrinoQueryAction::Validate(_)
                         | TrinoQueryAction::DistributedJson { .. }
                         | TrinoQueryAction::Io(_)
@@ -463,13 +464,6 @@ impl CoordinatorQuerySession {
                 }
                 command => ProductSqlCommand::Catalog(Box::new(command)),
             },
-            ProductSqlCommand::Statistics(command) => {
-                let action = router
-                    .statistics
-                    .prepare_statement_action(command, input.request, input.command)
-                    .map_err(product_command_service_error);
-                return self.run_trino_action(statement, action).await;
-            }
         };
         let execution_owner = statement
             .take_execution_owner()

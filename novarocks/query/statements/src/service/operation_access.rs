@@ -130,9 +130,7 @@ impl<'a> CommandAccess<'a> {
     }
 
     pub async fn product(&self, command: &ProductSqlCommand) -> Result<(), QueryServiceError> {
-        let ProductSqlCommand::Catalog(command) = command else {
-            return Ok(());
-        };
+        let ProductSqlCommand::Catalog(command) = command;
         match command.as_ref() {
             Catalog::DropCatalog { name, .. } => self
                 .access

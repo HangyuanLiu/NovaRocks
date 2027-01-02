@@ -57,6 +57,7 @@ impl CoordinatorQuerySession {
         };
         let kind = match &family {
             QueryFamily::Read(_) | QueryFamily::Show(_) => StatementKind::Query,
+            QueryFamily::Explain(input) if input.is_statistics() => StatementKind::ShowStats,
             QueryFamily::Explain(_) => StatementKind::Explain,
         };
         let admitted = StatementAdmission {

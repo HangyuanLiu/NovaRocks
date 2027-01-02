@@ -302,58 +302,15 @@ impl StatisticsTableTarget {
             )
             .await
     }
-
-    /// Only an authorized target can enter policy discovery. ANALYZE keeps
-    /// its independent whole-table authorization and collection contract.
-    pub(super) async fn check_show_stats(
-        &self,
-        access: &StatementAccess,
-        fields: &arrow::datatypes::Fields,
-    ) -> novarocks_access_control::AccessResult<bool> {
-        let columns = sql_visible_columns(fields)
-            .iter()
-            .map(|field| field.name().clone())
-            .collect();
-        access
-            .check_select_from_columns(
-                &self.catalog,
-                TableName::new(&self.namespace, &self.table),
-                None,
-                columns,
-            )
-            .await?;
-        access.policy.may_supply_policies(&self.catalog)
-    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum StatisticsApplicationCommand {
-    AnalyzeTable {
-        target: StatisticsTableTarget,
-        columns: StatisticsColumnIntent,
-    },
-    ShowStats {
-        target: StatisticsTableTarget,
-    },
-}
 pub trait StatisticsApplicationPort: Send + Sync {
     fn prepare_analyze(
         &self,
         target: StatisticsTableTarget,
-        columns: super::attempt_executor::AnalyzeColumns,
+        columns: Box<novarocks_query::api::AnalyzeProperties>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
         context: &ConnectorRequestContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        StatisticsApplicationError,
-    >;
-
-    fn prepare_statement_action(
-        &self,
-        command: StatisticsApplicationCommand,
-        execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-        context: &ConnectorRequestContext,
-        family: novarocks_result_types::ClientPresentationFamily,
     ) -> Result<
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,
         StatisticsApplicationError,
@@ -604,7 +561,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn analyze_and_show_stats_authorize_their_own_columns_before_collection_or_reuse() {
+    async fn analyze_authorizes_all_columns_before_collection_or_reuse() {
         use arrow::datatypes::{DataType, Field, Fields};
         use novarocks_access_control::{AccessError, AccessSubject};
         use novarocks_access_control_testkit::{Call, TestPolicy};
@@ -652,7 +609,6 @@ mod tests {
                 policy: policy.clone(),
             };
             let target = target();
-            target.check_show_stats(&access, &fields).await.unwrap();
             target
                 .check_analyze(&access, columns.clone())
                 .await
@@ -702,10 +658,7 @@ mod tests {
                     .map(|(_, call)| call)
                     .collect::<Vec<_>>()
             };
-            assert_eq!(
-                calls(),
-                [read(star.clone()), read(all.clone()), write.clone()]
-            );
+            assert_eq!(calls(), [read(all.clone()), write.clone()]);
             // A repeated invocation on the same target cannot reuse authorization.
             let hidden = if lineage { "_row_id" } else { "_file" };
             policy.decide(move |_, call| match call {
@@ -723,7 +676,6 @@ mod tests {
                     .is_err()
             );
             assert_eq!(calls().last(), Some(&read(all)));
-            target.check_show_stats(&access, &fields).await.unwrap();
             policy.decide(|_, call| match call {
                 Call::Catalog(_, CatalogAction::InsertIntoTable { .. }) => {
                     Err(AccessError::Denied("write".into()))

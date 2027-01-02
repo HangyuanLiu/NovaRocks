@@ -1608,9 +1608,7 @@ fn trino_analyze_properties_preserve_omission_and_array_custody() {
         let mut port = Port::new(vec![]);
         let command =
             prepare_trino_analyze(source, &statement, &declared, &mut port, &control).unwrap();
-        let StatisticsSqlCommand::AnalyzeTable { table, columns } = command else {
-            panic!("expected the original ANALYZE command");
-        };
+        let StatisticsSqlCommand { table, columns } = command;
         assert_eq!(table.parts, ["lake", "ns", "t"]);
         assert_eq!(columns, None);
         port.exhausted();
@@ -1654,9 +1652,7 @@ fn trino_analyze_properties_preserve_omission_and_array_custody() {
             );
             assert!(error.message().contains("Invalid null value"));
         } else {
-            let StatisticsSqlCommand::AnalyzeTable { table, columns } = result.unwrap() else {
-                panic!("expected the original ANALYZE command");
-            };
+            let StatisticsSqlCommand { table, columns } = result.unwrap();
             assert_eq!(table.parts, ["lake", "ns", "t"]);
             assert_eq!(
                 columns.unwrap(),

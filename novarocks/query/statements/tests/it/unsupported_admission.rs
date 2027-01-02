@@ -605,7 +605,6 @@ fn parsed_only_statements_and_transactions_return_distinct_typed_errors() {
         ("EXECUTE q", "EXECUTE"),
         ("SET PATH a.b", "SET PATH"),
         ("START TRANSACTION READ ONLY", "START TRANSACTION"),
-        ("SHOW STATS FOR (SELECT 1)", "SHOW STATS FOR a query"),
     ] {
         let error = admit_trino_statement(sql, parse_statement(sql).unwrap()).unwrap_err();
         let user = error.user_error().unwrap();

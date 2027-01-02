@@ -304,7 +304,7 @@ pub fn prepare_trino_analyze(
             ));
         }
     };
-    Ok(StatisticsSqlCommand::AnalyzeTable {
+    Ok(StatisticsSqlCommand {
         table: lower_object_name(&statement.table_name),
         columns,
     })

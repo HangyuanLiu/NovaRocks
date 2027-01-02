@@ -283,6 +283,7 @@ enum ExplainInputMode {
     SessionDetail,
     Validate,
     Io,
+    Statistics,
     DistributedJson { logical: bool },
     Analyze { verbose: bool },
 }
@@ -300,6 +301,17 @@ impl ExplainInput {
             query,
             mode: ExplainInputMode::DistributedJson { logical },
         }
+    }
+
+    pub fn statistics(query: Box<Query>) -> Self {
+        Self {
+            query,
+            mode: ExplainInputMode::Statistics,
+        }
+    }
+
+    pub fn is_statistics(&self) -> bool {
+        matches!(self.mode, ExplainInputMode::Statistics)
     }
 
     pub fn io(query: Box<Query>) -> Self {

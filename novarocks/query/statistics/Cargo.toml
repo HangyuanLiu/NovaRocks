@@ -38,7 +38,6 @@ novarocks-functions.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-query.workspace = true
 novarocks-query-results.workspace = true
-novarocks-result-render.workspace = true
 novarocks-result-types.workspace = true
 novarocks-rpc-codec.workspace = true
 novarocks-scalar-types.workspace = true

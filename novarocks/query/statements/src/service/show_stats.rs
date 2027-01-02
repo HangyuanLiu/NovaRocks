@@ -15,149 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! SHOW STATS uses Trino's connector-to-symbol normalization and presentation.
-//! Expected values come from Trino 484's TableScanStatsRule, StatsNormalizer,
-//! ShowStatsRewrite and the independently captured A/X/F/E statement groups.
+//! Seven local SHOW STATS columns over an authorized, validated plan.
+use crate::{
+    api::{LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult},
+    session_error::{QueryServiceError, QueryServiceErrorKind},
+};
 use arrow::{
     array::{ArrayRef, Float64Array, StringArray},
     buffer::{BooleanBuffer, NullBuffer, ScalarBuffer},
     datatypes::DataType,
     error::ArrowError,
 };
-use novarocks_connector_types::{
-    StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
-};
+use novarocks_connector_types::StatisticsSummaryColumnType as Kind;
 use novarocks_coordination::delivery::ResultField;
-use novarocks_query::{
-    api::{LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult},
-    session_error::{QueryServiceError, QueryServiceErrorKind},
-};
+use novarocks_scalar_types::{FunctionValueType, TemporalType, ValueKind};
+use novarocks_sql::compiler::SqlOutputEstimates;
 use std::{alloc::Layout, fmt::Write, sync::Arc};
-
-#[derive(Debug, PartialEq)]
-struct ColumnOutput<T> {
-    data_size: Option<f64>,
-    ndv: Option<f64>,
-    nulls: Option<f64>,
-    low: Option<T>,
-    high: Option<T>,
-}
-impl<T> ColumnOutput<T> {
-    fn zero() -> Self {
-        Self {
-            data_size: Some(0.0),
-            ndv: Some(0.0),
-            nulls: Some(1.0),
-            low: None,
-            high: None,
-        }
-    }
-}
-
-fn finite(value: f64) -> Option<f64> {
-    value.is_finite().then_some(value)
-}
-#[cfg(test)]
-fn normalize(
-    rows: u64,
-    column: &StatisticsSummaryColumn,
-) -> Result<ColumnOutput<String>, ArrowError> {
-    normalize_with(rows, column, render_bound)
-}
-
-fn normalize_with<T, E>(
-    rows: u64,
-    column: &StatisticsSummaryColumn,
-    render: impl Fn(Kind, f64) -> Result<Option<T>, E>,
-) -> Result<ColumnOutput<T>, E> {
-    if rows == 0 {
-        return Ok(ColumnOutput::zero());
-    }
-    let estimate = column.column_type.estimate_column_size(
-        column.column_size,
-        rows,
-        column.null_count,
-        column.ndv.map(|n| n as f64),
-    );
-    let rows = rows as f64;
-    let mut nulls = estimate.null_fraction.unwrap_or(f64::NAN);
-    let mut ndv = column.ndv.map(|count| count as f64).unwrap_or(f64::NAN);
-    // SHOW STATS exposes data size only for the supported binary and text domains.
-    let average = match column.column_type {
-        Kind::Varchar | Kind::Varbinary | Kind::FixedBinary { .. } => {
-            estimate.non_null_average.unwrap_or(f64::NAN)
-        }
-        _ if nulls == 1.0 => 0.0,
-        _ => f64::NAN,
-    };
-    let range = column
-        .lower_bound
-        .zip(column.upper_bound)
-        .filter(|(low, high)| low.is_finite() && high.is_finite());
-    if !ndv.is_nan() {
-        if let Some((low, high)) = range {
-            let width = if low == high {
-                Some(1.0)
-            } else {
-                match column.column_type {
-                    Kind::Integer | Kind::Boolean | Kind::Date => Some((high - low + 1.0).floor()),
-                    Kind::Decimal { scale } => {
-                        Some(((high - low) * 10f64.powf(f64::from(scale)) + 1.0).floor())
-                    }
-                    _ => None,
-                }
-            };
-            if let Some(width) = width
-                && ndv > width
-            {
-                ndv = width;
-            }
-        }
-        if ndv > rows {
-            ndv = rows;
-        }
-        let mut non_nulls = rows * (1.0 - nulls);
-        if ndv > non_nulls {
-            let difference = ndv - non_nulls;
-            ndv -= difference / 2.0;
-            non_nulls += difference / 2.0;
-            nulls = 1.0 - non_nulls / rows;
-        }
-    }
-    if ndv == 0.0 {
-        return Ok(ColumnOutput::zero());
-    }
-    let (low, high) = match range {
-        Some((low, high)) => (
-            render(column.column_type, low)?,
-            render(column.column_type, high)?,
-        ),
-        // A promoted DATE may have only one representable timestamp bound.
-        // Keep it visible without deriving a range width for NDV.
-        None if matches!(
-            column.column_type,
-            Kind::Timestamp {
-                with_time_zone: false,
-                ..
-            }
-        ) =>
-        {
-            let endpoint = |value: Option<f64>| match value.and_then(finite) {
-                Some(value) => render(column.column_type, value),
-                None => Ok(None),
-            };
-            (endpoint(column.lower_bound)?, endpoint(column.upper_bound)?)
-        }
-        None => (None, None),
-    };
-    Ok(ColumnOutput {
-        data_size: finite(average * rows * (1.0 - nulls)),
-        ndv: finite(ndv),
-        nulls: finite(nulls),
-        low,
-        high,
-    })
-}
 
 const COLUMNS: [(&str, DataType); 7] = [
     ("column_name", DataType::Utf8),
@@ -169,92 +42,45 @@ const COLUMNS: [(&str, DataType); 7] = [
     ("high_value", DataType::Utf8),
 ];
 
-/// The connector's integer row count belongs only to stored evidence.
-/// A projected estimate can be fractional or unknown.
-pub(super) enum DisplayStatistics {
-    Stored(TableStatisticsSummary),
-    Live(novarocks_sql::compiler::SqlOutputEstimates),
-    Unknown(Vec<arrow::datatypes::FieldRef>),
-    Projected(novarocks_sql::compiler::SqlOutputEstimates),
-}
-
-type NumericOutput = ColumnOutput<(Kind, f64)>;
-
-impl DisplayStatistics {
-    pub(super) fn from_read(
-        summary: Option<TableStatisticsSummary>,
-        fields: &arrow::datatypes::Fields,
-    ) -> Self {
-        match summary {
-            Some(summary) => Self::Stored(summary),
-            None => Self::Unknown(crate::application::sql_visible_columns(fields)),
-        }
-    }
-    fn row_count(&self) -> Option<f64> {
-        match self {
-            Self::Unknown(_) => None,
-            Self::Stored(summary) => Some(summary.row_count as f64),
-            Self::Projected(output) | Self::Live(output) => output.row_count,
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Unknown(columns) => columns.len(),
-            Self::Stored(summary) => summary.columns.len(),
-            Self::Projected(output) | Self::Live(output) => output.columns.len(),
-        }
-    }
-
-    fn column(&self, row: usize) -> (&str, NumericOutput) {
-        match self {
-            Self::Unknown(columns) => (
-                columns[row].name(),
-                ColumnOutput {
-                    data_size: None,
-                    ndv: None,
-                    nulls: None,
-                    low: None,
-                    high: None,
-                },
-            ),
-            Self::Stored(summary) => {
-                let column = &summary.columns[row];
-                let output = normalize_with(summary.row_count, column, |kind, value| {
-                    Ok::<_, std::convert::Infallible>(Some((kind, value)))
-                })
-                .expect("normalization of numeric facts is infallible");
-                (&column.name, output)
-            }
-            Self::Projected(output) | Self::Live(output) => {
-                let column = &output.columns[row];
-                if matches!(self, Self::Projected(_))
-                    && (output.row_count == Some(0.)
-                        || (column.column_type.is_some() && column.ndv == Some(0.)))
-                {
-                    return (&column.name, ColumnOutput::zero());
-                }
-                let bound = |n| column.column_type.map(|kind| (kind, n));
-                (
-                    &column.name,
-                    ColumnOutput {
-                        data_size: column.data_size,
-                        ndv: column.ndv,
-                        nulls: column.null_fraction,
-                        low: column.bounds.and_then(|(low, _)| bound(low)),
-                        high: column.bounds.and_then(|(_, high)| bound(high)),
-                    },
-                )
-            }
-        }
-    }
+fn bound_kind(value: &FunctionValueType) -> Option<Kind> {
+    use DataType as D;
+    use arrow::datatypes::TimeUnit;
+    Some(match value.value_type().kind() {
+        ValueKind::Temporal(TemporalType::Timestamp(p)) => Kind::Timestamp {
+            precision: p.digits(),
+            with_time_zone: false,
+        },
+        ValueKind::Temporal(TemporalType::TimestampWithTimeZone(p)) => Kind::Timestamp {
+            precision: p.digits(),
+            with_time_zone: true,
+        },
+        ValueKind::Scalar(D::Timestamp(unit, zone)) => Kind::Timestamp {
+            precision: match unit {
+                TimeUnit::Second => 0,
+                TimeUnit::Millisecond => 3,
+                TimeUnit::Microsecond => 6,
+                TimeUnit::Nanosecond => 9,
+            },
+            with_time_zone: zone.is_some(),
+        },
+        ValueKind::Scalar(D::Date32) => Kind::Date,
+        ValueKind::Scalar(D::Boolean) => Kind::Boolean,
+        ValueKind::Scalar(D::Float32) => Kind::Real,
+        ValueKind::Scalar(D::Float64) => Kind::Double,
+        ValueKind::Scalar(D::Decimal128(_, scale) | D::Decimal256(_, scale)) => Kind::Decimal {
+            scale: (*scale).try_into().ok()?,
+        },
+        ValueKind::Scalar(ty) if ty.is_integer() => Kind::Integer,
+        _ => return None,
+    })
 }
 
 pub(super) fn render_local(
     producer: LocalResultProducer,
-    summary: &DisplayStatistics,
+    summary: &SqlOutputEstimates,
 ) -> Result<OwnedLocalResult, QueryServiceError> {
     let rows = summary
+        .columns
         .len()
         .checked_add(1)
         .ok_or_else(|| contract("SHOW STATS row count overflows"))?;
@@ -279,19 +105,22 @@ pub(super) fn render_local(
         DoubleColumn::new(&producer, rows)?,
         DoubleColumn::new(&producer, rows)?,
     ];
-    for row in 0..summary.len() {
+    for (row, output) in summary.columns.iter().enumerate() {
         producer.check()?;
-        let (name, output) = summary.column(row);
-        columns[0].push(&producer, Some(name))?;
+        columns[0].push(&producer, Some(&output.name))?;
         for (column, value) in
             doubles
                 .iter_mut()
-                .zip([output.data_size, output.ndv, output.nulls, None])
+                .zip([output.data_size, output.ndv, output.null_fraction, None])
         {
             column.push(&producer, row, value)?;
         }
-        for (column, bound) in columns[1..].iter_mut().zip([output.low, output.high]) {
-            match bound {
+        let kind = bound_kind(&output.value_type);
+        for (column, bound) in columns[1..]
+            .iter_mut()
+            .zip([output.bounds.map(|v| v.0), output.bounds.map(|v| v.1)])
+        {
+            match kind.zip(bound) {
                 Some((kind, value)) => {
                     with_bound_text(kind, value, |text| column.push(&producer, text))
                         .map_err(|error| contract(error.to_string()))??
@@ -306,7 +135,7 @@ pub(super) fn render_local(
     }
     for (column, value) in doubles
         .iter_mut()
-        .zip([None, None, None, summary.row_count()])
+        .zip([None, None, None, summary.row_count])
     {
         column.push(&producer, last, value)?;
     }
@@ -390,6 +219,7 @@ impl DoubleColumn {
         row: usize,
         value: Option<f64>,
     ) -> Result<(), QueryServiceError> {
+        let value = value.filter(|n| n.is_finite());
         self.values.extend(producer, &[value.unwrap_or_default()])?;
         self.validity.push(producer, row, value.is_some())
     }
@@ -415,6 +245,9 @@ fn with_bound_text<T>(
     value: f64,
     emit: impl FnOnce(Option<&str>) -> T,
 ) -> Result<T, ArrowError> {
+    if !value.is_finite() || (kind == Kind::Real && !(value as f32).is_finite()) {
+        return Ok(emit(None));
+    }
     let mut text = BoundText::new();
     let outcome = match kind {
         Kind::Boolean if value == 0.0 => return Ok(emit(Some("false"))),

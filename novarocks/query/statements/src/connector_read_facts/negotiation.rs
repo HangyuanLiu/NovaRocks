@@ -173,6 +173,9 @@ use crate::preparation::package_reads::FrozenReadEncoding;
 
 use crate::preparation::ConnectorCreatorMode;
 mod relations;
+/// A validation-only creator returns success without creating a read.
+pub type ConnectorCreatorResult = Result<Option<ConnectorReadFact>, ConnectorReadError>;
+
 pub struct CoordinatorConnectorReadFacts {
     relations: relations::Relations,
     apply_operations_bytes: usize,
@@ -200,7 +203,7 @@ struct ConnectorCreatorSource {
     responsibility: Option<ConnectorBlockingIoResponsibility>,
     prepared: Option<PreparedConnectorRead>,
     job: Option<ConnectorReadCpuJob>,
-    result: Option<Result<ConnectorReadFact, ConnectorReadError>>,
+    result: Option<ConnectorCreatorResult>,
 }
 #[derive(Default)]
 pub struct ConnectorCreatorWake(pub AtomicWaker);
@@ -319,6 +322,23 @@ impl CoordinatorConnectorReadFacts {
         &self,
         needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<FrozenConnectorReadAccess>,
+    ) -> Result<Vec<ConnectorReadFact>, ConnectorReadError> {
+        self.finish_scans(needs, Some(taken)).await
+    }
+
+    /// Use the same original creator and selected relations. With no access
+    /// sink the creator can only validate, never freeze or deposit a read.
+    pub(crate) async fn validate_statistics_scans(
+        &self,
+        needs: &[ConnectorReadNeed],
+    ) -> Result<(), ConnectorReadError> {
+        self.finish_scans(needs, None).await.map(drop)
+    }
+
+    async fn finish_scans(
+        &self,
+        needs: &[ConnectorReadNeed],
+        taken: Option<&ReadAccessSink<FrozenConnectorReadAccess>>,
     ) -> Result<Vec<ConnectorReadFact>, ConnectorReadError> {
         let mut facts = Vec::with_capacity(needs.len());
         // One original Source serializes its pure creators. This private body
@@ -473,6 +493,11 @@ impl CoordinatorConnectorReadFacts {
                     prepared.opening.table.schema_name(),
                 )?;
             }
+            if taken.is_none() && !prepared.opening.require_partition_filter {
+                source.prepared.take();
+                source.responsibility.take();
+                continue;
+            }
             let session = bound_read_session(
                 &self.session,
                 &self.session_properties,
@@ -508,7 +533,7 @@ impl CoordinatorConnectorReadFacts {
                 source.prepared.take().expect("stable prepared input"),
                 session,
                 self.context.clone(),
-                taken.deposits(),
+                taken.map(ReadAccessSink::deposits),
             );
             source.job = Some(cpu.submit_connector_creator(
                 input,
@@ -541,7 +566,7 @@ impl CoordinatorConnectorReadFacts {
             source.responsibility.take();
             drop(source.creator_request.take());
             drop(source.creator_permit.take());
-            facts.push(
+            facts.extend(
                 source
                     .result
                     .take()
@@ -1420,9 +1445,9 @@ pub struct ConnectorReadCreatorInput {
     prepared: PreparedConnectorRead,
     session: ConnectorSession,
     context: ConnectorRequestContext,
-    deposits: ReadAccessDeposit<FrozenConnectorReadAccess>,
+    deposits: Option<ReadAccessDeposit<FrozenConnectorReadAccess>>,
     rejected_access: Option<FrozenReadAccess<FrozenConnectorReadAccess>>,
-    result: Option<Result<ConnectorReadFact, ConnectorReadError>>,
+    result: Option<ConnectorCreatorResult>,
     started: bool,
 }
 impl ConnectorReadCreatorInput {
@@ -1431,7 +1456,7 @@ impl ConnectorReadCreatorInput {
         prepared: PreparedConnectorRead,
         session: ConnectorSession,
         context: ConnectorRequestContext,
-        deposits: ReadAccessDeposit<FrozenConnectorReadAccess>,
+        deposits: Option<ReadAccessDeposit<FrozenConnectorReadAccess>>,
     ) -> Self {
         Self {
             apply_operations_bytes,
@@ -1454,7 +1479,7 @@ impl ConnectorReadCreatorInput {
             &mut self.prepared,
             &self.session,
             &self.context,
-            &self.deposits,
+            self.deposits.as_ref(),
             Some(&mut self.rejected_access),
         );
         self.result = Some(result);
@@ -1462,7 +1487,7 @@ impl ConnectorReadCreatorInput {
     /// Delivery does not retire this input or its original rejected capability.
     pub fn take_result_in(
         &mut self,
-        target: &mut Option<Result<ConnectorReadFact, ConnectorReadError>>,
+        target: &mut Option<ConnectorCreatorResult>,
     ) -> Result<(), &'static str> {
         if target.is_some() {
             return Err("Connector creator target is occupied");
@@ -1480,9 +1505,9 @@ fn finish_prepared_read_borrowed(
     prepared: &mut PreparedConnectorRead,
     session: &ConnectorSession,
     context: &ConnectorRequestContext,
-    deposits: &ReadAccessDeposit<FrozenConnectorReadAccess>,
+    deposits: Option<&ReadAccessDeposit<FrozenConnectorReadAccess>>,
     rejected_access: Option<&mut Option<FrozenReadAccess<FrozenConnectorReadAccess>>>,
-) -> Result<ConnectorReadFact, ConnectorReadError> {
+) -> ConnectorCreatorResult {
     let selected = match prepared.observation.as_ref() {
         Some(ReadObservation::Selected(r)) if !r.partition_selection => Some(r.clone()),
         _ => None,
@@ -1571,7 +1596,7 @@ fn finish_read_from_opened(
     need: &ConnectorReadNeed,
     session: &ConnectorSession,
     context: &ConnectorRequestContext,
-    deposits: &ReadAccessDeposit<FrozenConnectorReadAccess>,
+    deposits: Option<&ReadAccessDeposit<FrozenConnectorReadAccess>>,
     opening: &ReadOpening,
     opened: (
         ConnectorReadTableHandle,
@@ -1580,7 +1605,7 @@ fn finish_read_from_opened(
     ),
     selected: Option<&relations::Planned>,
     rejected_access: Option<&mut Option<FrozenReadAccess<FrozenConnectorReadAccess>>>,
-) -> Result<ConnectorReadFact, ConnectorReadError> {
+) -> ConnectorCreatorResult {
     let relation = need.relation();
     let name = &opening.name;
     let planning_pin = &opening.planning_pin;
@@ -1641,6 +1666,9 @@ fn finish_read_from_opened(
         metadata.validate_partition_filter(&negotiated.handle, &constrained)?;
     }
 
+    let Some(deposits) = deposits else {
+        return Ok(None);
+    };
     // 4. Commit it. Everything after this point describes a read that is no
     //    longer negotiable.
     let relation_kind = relation.relation_kind();
@@ -1807,6 +1835,7 @@ fn finish_read_from_opened(
         contract,
         filter_disposition(&offer, &negotiated.outcomes),
     )
+    .map(Some)
     .map_err(|error| {
         ConnectorReadError::Contract(format!(
             "connector read of {name} answered its own request wrongly: {error}"

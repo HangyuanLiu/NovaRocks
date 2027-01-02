@@ -400,6 +400,7 @@ impl CatalogRelationNeed {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatisticsNeed {
     join_estimate: bool,
+    display: bool,
     id: CompileNeedId,
     binding: SqlTableBindingId,
     metrics: Box<[StatisticsMetric]>,
@@ -410,8 +411,28 @@ impl StatisticsNeed {
         self.join_estimate = enabled;
         self
     }
-    pub fn needs_join_estimate(&self) -> bool {
-        self.join_estimate
+    pub(super) fn for_display(mut self, display: bool) -> Self {
+        self.display = display;
+        self
+    }
+
+    pub fn needs_statement_estimate(&self) -> bool {
+        self.join_estimate || self.display
+    }
+
+    pub fn request(
+        &self,
+    ) -> Result<
+        novarocks_connector_types::StatisticsMetricRequest,
+        novarocks_connector_types::ConnectorError,
+    > {
+        let request =
+            novarocks_connector_types::StatisticsMetricRequest::try_new(self.metrics.to_vec())?;
+        Ok(if self.display {
+            request.for_display()
+        } else {
+            request
+        })
     }
 
     pub(super) fn try_new(
@@ -434,6 +455,7 @@ impl StatisticsNeed {
         }
         Ok(Self {
             join_estimate: false,
+            display: false,
             id,
             binding,
             metrics,
@@ -2566,6 +2588,7 @@ impl SqlFactBatch {
 pub enum SqlDisplayIntent {
     DistributedJson,
     Io,
+    Statistics,
     Execute,
     Explain { level: ExplainLevel, analyze: bool },
 }
@@ -2805,6 +2828,7 @@ impl CompilerContinuation {
 /// a lowered draft; only `Ready` owns the source-certified draft to consume.
 pub(crate) enum CompilerStep {
     Io(Box<super::IoFacts>),
+    Statistics(Box<SqlShowStatsPlan>),
     Need {
         batch: SqlNeedBatch,
         continuation: CompilerContinuation,
@@ -2942,6 +2966,16 @@ impl SqlCompilation {
         Ok(self)
     }
 
+    pub fn for_statistics(mut self) -> Result<Self, SqlCompileError> {
+        let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
+            return Err(SqlCompileError::InvalidRequest(
+                "SHOW STATS requires a bound query".into(),
+            ));
+        };
+        state.show_statistics();
+        Ok(self)
+    }
+
     /// Pick the IO stop only at the authorized binding boundary.
     pub fn for_io(mut self) -> Result<Self, SqlCompileError> {
         let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
@@ -2954,10 +2988,17 @@ impl SqlCompilation {
     }
 }
 
-/// An IO document never carries or requires a physical fragment.
+/// Both display modes stop before fragment construction. Statistics also
+/// stop before read freezing, so the coordinator must validate the scans.
+pub struct SqlShowStatsPlan {
+    pub scans: Box<[ConnectorReadNeed]>,
+    pub estimates: super::SqlOutputEstimates,
+}
+
 pub enum SqlPlanningProgress {
     Step(SqlCompileProgress),
     Io(Box<super::IoFacts>),
+    Statistics(Box<SqlShowStatsPlan>),
 }
 
 pub enum SqlCompileProgress {
@@ -3062,10 +3103,12 @@ impl SqlCompiler {
     ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
         match Self::finish_planning(compilation, facts, control)? {
             SqlPlanningProgress::Step(step) => Ok(step),
-            SqlPlanningProgress::Io(_) => Err(SqlCompileError::InvalidRequest(
-                "Expected physical plan, got IO facts".into(),
-            )
-            .into()),
+            SqlPlanningProgress::Io(_) | SqlPlanningProgress::Statistics(_) => {
+                Err(SqlCompileError::InvalidRequest(
+                    "Expected a physical plan, got a display result".into(),
+                )
+                .into())
+            }
         }
     }
 
@@ -3131,6 +3174,7 @@ impl SqlCompiler {
         };
         match step {
             CompilerStep::Io(io) => Ok(SqlPlanningProgress::Io(io)),
+            CompilerStep::Statistics(plan) => Ok(SqlPlanningProgress::Statistics(plan)),
             _ => advance_step(step, tracking, control).map(SqlPlanningProgress::Step),
         }
     }
@@ -3563,8 +3607,8 @@ fn advance_step(
     control: &super::SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     match step {
-        CompilerStep::Io(_) => Err(SqlCompileError::InvalidRequest(
-            "IO facts require a display consumer".into(),
+        CompilerStep::Io(_) | CompilerStep::Statistics(_) => Err(SqlCompileError::InvalidRequest(
+            "Display facts require a display consumer".into(),
         )
         .into()),
         CompilerStep::Need {

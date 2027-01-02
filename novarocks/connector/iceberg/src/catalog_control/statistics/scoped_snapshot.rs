@@ -35,7 +35,6 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) enum SnapshotReadKind {
-    Statistics,
     Rewrite,
     ChangeWindow {
         domains: [Arc<crate::delete_semantics::ReadDomain>; 2],

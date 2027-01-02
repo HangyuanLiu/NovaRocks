@@ -24,3 +24,31 @@ column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	h
 k	NULL	2.0	0.25	NULL	1	3
 only_null	0.0	NULL	1.0	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	4.0	NULL	NULL
+
+-- query 12
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+catalog_name	NULL	NULL	NULL	NULL	NULL	NULL
+schema_name	NULL	NULL	NULL	NULL	NULL	NULL
+name	NULL	NULL	NULL	NULL	NULL	NULL
+storage_catalog	NULL	NULL	NULL	NULL	NULL	NULL
+storage_schema	NULL	NULL	NULL	NULL	NULL	NULL
+storage_table	NULL	NULL	NULL	NULL	NULL	NULL
+freshness	NULL	NULL	NULL	NULL	NULL	NULL
+last_fresh_time	NULL	NULL	NULL	NULL	NULL	NULL
+comment	NULL	NULL	NULL	NULL	NULL	NULL
+definition	NULL	NULL	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 13
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+_col0	NULL	1.0	0.0	NULL	1	1
+NULL	NULL	NULL	NULL	1.0	NULL	NULL
+
+-- query 14
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+x	NULL	2.0	0.25	NULL	1	3
+x	0.0	NULL	1.0	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	4.0	NULL	NULL

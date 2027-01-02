@@ -300,10 +300,17 @@ pub(super) fn evidence_to_base_statistics(
                 StatisticsMetric::Minimum { .. } | StatisticsMetric::Maximum { .. } => bounds,
                 _ => Some(MetricScale::Numeric),
             };
-            let Some(observation) = admitted(metric) else {
+            let Some(observation) = admitted(metric.clone()) else {
                 return StatValue::missing(missing());
             };
-            match scale.and_then(|scale| scale.coordinate(observation.value())) {
+            let value = match (metric, observation.value()) {
+                (
+                    StatisticsMetric::Minimum { .. } | StatisticsMetric::Maximum { .. },
+                    StatisticsMetricValue::Coordinate(n),
+                ) => n.is_finite().then_some(*n),
+                _ => scale.and_then(|scale| scale.coordinate(observation.value())),
+            };
+            match value {
                 Some(value) => StatValue::known(
                     value,
                     metric_confidence(observation),

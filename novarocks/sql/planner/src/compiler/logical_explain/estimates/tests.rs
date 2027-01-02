@@ -23,28 +23,11 @@ use crate::compiler::{
     SqlLogicalExplainCatalog, SqlPlanningEnvironment, SqlSessionContext,
 };
 use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef};
+use crate::{binding::SqlTableBindingId, compiler::SqlBoundQuery};
 use arrow::datatypes::DataType;
-use novarocks_connector_types::StatisticsSummaryColumn;
 
 fn binding() -> SqlTableBindingId {
     SqlTableBindingId::new_for_test(1)
-}
-
-fn summary() -> TableStatisticsSummary {
-    let column = |name: &str, lo, hi| StatisticsSummaryColumn {
-        name: name.into(),
-        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        column_type: Kind::Integer,
-        null_count: Some(0),
-        column_size: None,
-        lower_bound: Some(lo),
-        upper_bound: Some(hi),
-        ndv: Some(4),
-    };
-    TableStatisticsSummary {
-        row_count: 4,
-        columns: vec![column("id", 1., 4.), column("amount", 100., 400.)],
-    }
 }
 
 fn bind(filter: Option<&str>, mask: Option<&str>) -> SqlBoundQuery {
@@ -119,64 +102,6 @@ fn bind(filter: Option<&str>, mask: Option<&str>) -> SqlBoundQuery {
 }
 
 #[test]
-fn filter_uses_grounded_selectivity_and_masks_only_use_their_outputs() {
-    let stats = bind(Some("id = 2"), Some("7"))
-        .output_estimates(binding(), &SqlEstimateInput::Stored(summary()))
-        .unwrap();
-    assert_eq!(stats.row_count, Some(1.));
-    assert_eq!(stats.columns[0].bounds, Some((2., 2.)));
-    assert_eq!(&*stats.columns[1].name, "amount");
-    assert_eq!(stats.columns[1].bounds, None);
-    assert_eq!(stats.columns[1].ndv, None);
-
-    let filtered = bind(Some("id = 2"), None)
-        .output_estimates(binding(), &SqlEstimateInput::Stored(summary()))
-        .unwrap();
-    assert_eq!(filtered.columns[1].bounds, None);
-
-    let swapped = bind(None, Some("id"))
-        .output_estimates(binding(), &SqlEstimateInput::Stored(summary()))
-        .unwrap();
-    assert_eq!(swapped.row_count, Some(4.));
-    assert_eq!(swapped.columns[1].bounds, Some((1., 4.)));
-}
-
-#[test]
-fn true_empty_and_fractional_outputs_have_no_costing_floor() {
-    let estimate = |filter, summary: &TableStatisticsSummary| {
-        bind(Some(filter), None)
-            .output_estimates(binding(), &SqlEstimateInput::Stored(summary.clone()))
-            .unwrap()
-            .row_count
-    };
-    let mut source = summary();
-    assert_eq!(estimate("true", &source), Some(4.));
-    assert_eq!(estimate("false", &source), Some(0.));
-    assert_eq!(estimate("id = 7", &source), Some(0.));
-    source.columns[0].null_count = Some(1);
-    assert_eq!(estimate("id = 2", &source), Some(0.75));
-    source.row_count = 0;
-    assert_eq!(estimate("true", &source), Some(0.));
-}
-
-#[test]
-fn missing_selectivity_does_not_expose_unfiltered_evidence() {
-    let mut source = summary();
-    source.columns[0].ndv = None;
-    source.columns[0].upper_bound = None;
-    let output = bind(Some("id = 2"), None)
-        .output_estimates(binding(), &SqlEstimateInput::Stored(source.clone()))
-        .unwrap();
-    assert_eq!(output.row_count, None);
-    assert!(
-        output
-            .columns
-            .iter()
-            .all(|c| c.bounds.is_none() && c.ndv.is_none())
-    );
-}
-
-#[test]
 fn logical_explain_shows_the_same_bound_filter_and_mask() {
     let lines = bind(Some("id = 2"), Some("789"))
         .explain(ExplainLevel::Normal)
@@ -198,29 +123,39 @@ fn logical_explain_shows_the_same_bound_filter_and_mask() {
 }
 
 #[test]
-fn mysql_live_row_estimate_cannot_prove_an_empty_scan() {
-    use novarocks_connector_types::{StatementColumnEstimate, StatementEstimate};
-    let estimate = |rows, filter| {
-        bind(Some(filter), None)
-            .output_estimates(
-                binding(),
-                &SqlEstimateInput::Live {
-                    names: vec!["id".into(), "amount".into()],
-                    estimate: Arc::new(StatementEstimate {
-                        rows,
-                        columns: [(
-                            "amount".to_string(),
-                            StatementColumnEstimate::new(Some(2), Some(0.33)),
-                        )]
-                        .into(),
-                        ..Default::default()
-                    }),
-                },
-            )
-            .unwrap()
-            .row_count
+fn root_evidence_is_positional_and_independent_of_reported_rows() {
+    use crate::{
+        column_id::ColumnId,
+        optimizer::statistics::{ColumnStatistic, GroundedRows},
     };
-    assert_eq!(estimate(Some(0), "true"), None);
-    assert_eq!(estimate(Some(6), "false"), Some(0.));
-    assert_eq!(estimate(Some(6), "true"), Some(6.));
+    let outputs = [1, 2, 1].map(|n| OutputColumn {
+        column_id: ColumnId(n),
+        name: "internal".into(),
+        value_type: FunctionValueType::new(DataType::Int64, true),
+        is_internal: false,
+    });
+    let mut column = ColumnStatistic::unknown();
+    column.grounded.ndv = Some(5.);
+    column.grounded.nulls = Some(0.);
+    column.grounded.bounds = Some((0., 4.));
+    let mut root = Statistics {
+        output_row_count: 1_000_000.,
+        grounded_rows: GroundedRows::MissingBase,
+        ..Default::default()
+    };
+    root.column_statistics.insert(ColumnId(1), column);
+    let names = [Some("same".into()), Some("same".into()), None];
+    let estimates =
+        SqlOutputEstimates::from_root(&root, &outputs, &names, &SqlCompileControl::unbounded())
+            .unwrap();
+    assert_eq!(estimates.row_count, None);
+    let columns = estimates.columns;
+    assert_eq!(columns[0].name, columns[1].name);
+    assert_eq!(columns[0].ndv, Some(5.));
+    assert_eq!(columns[0].null_fraction, Some(0.));
+    assert_eq!(columns[0].bounds, Some((0., 4.)));
+    assert_eq!(columns[1].ndv, None);
+    assert_eq!(columns[1].bounds, None);
+    assert_eq!(columns[2].name.as_ref(), "_col2");
+    assert_eq!(columns[2].ndv, Some(5.));
 }

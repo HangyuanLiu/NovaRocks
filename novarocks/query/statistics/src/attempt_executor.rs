@@ -996,4 +996,4 @@ pub use tests::StatisticsLateSupervisionProbes;
 pub(super) mod tests;
 
 mod statement;
-pub use statement::{AnalyzeColumns, StatisticsStatementExecutor};
+pub use statement::StatisticsStatementExecutor;

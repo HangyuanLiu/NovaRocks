@@ -259,6 +259,8 @@ impl Scenario for Authorization {
                 format!("SELECT amount FROM {name}"),
                 format!("EXPLAIN SELECT amount FROM {name}"),
                 format!("SHOW STATS FOR {name}"),
+                format!("SHOW STATS FOR (SELECT amount AS ds FROM {name})"),
+                format!("SHOW STATS FOR (SELECT amount FROM {name} WHERE false)"),
             ] {
                 errors.push(reject(&dates, &sql, "PERMISSION_DENIED")?);
             }

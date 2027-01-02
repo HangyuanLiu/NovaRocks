@@ -282,23 +282,29 @@ impl CoordinatorCompletionCustody {
         Vec<novarocks_sql::compiler::ConnectorReadFact>,
         crate::connector_read_facts::ConnectorReadError,
     > {
-        let connector = {
-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(health) = &state.health {
-                return Err(crate::connector_read_facts::ConnectorReadError::ActualExit(
-                    health.clone(),
-                ));
-            }
-            if state.joined {
-                return Err("completion Connector source is closed or unhealthy".into());
-            }
-            state.connector.clone().ok_or_else(|| {
-                crate::connector_read_facts::ConnectorReadError::Contract(
-                    "completion Connector source is not installed".to_owned(),
-                )
-            })?
-        };
-        connector.resolve_connector_reads_typed(needs, taken).await
+        self.read_connector()?
+            .resolve_connector_reads_typed(needs, taken)
+            .await
+    }
+
+    fn read_connector(
+        &self,
+    ) -> Result<Arc<CoordinatorConnectorReadFacts>, crate::connector_read_facts::ConnectorReadError>
+    {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(health) = &state.health {
+            return Err(crate::connector_read_facts::ConnectorReadError::ActualExit(
+                health.clone(),
+            ));
+        }
+        if state.joined {
+            return Err("completion Connector source is closed or unhealthy".into());
+        }
+        state.connector.clone().ok_or_else(|| {
+            crate::connector_read_facts::ConnectorReadError::Contract(
+                "completion Connector source is not installed".to_owned(),
+            )
+        })
     }
 
     pub async fn resolve_write_snapshots(
@@ -500,6 +506,47 @@ impl CoordinatorCompletionCustody {
                 Ok(Err(error)) => Err(error),
                 Err(health) => return Err(self.select_health(health)),
             },
+        };
+        drop(driver);
+        self.close_description(loan, bindings).await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn statistics_in(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        cpu: &dyn crate::preparation::SqlCompletionCpuPort,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> crate::preparation::SqlCompletionCpuResult<novarocks_sql::compiler::SqlOutputEstimates>
+    {
+        let driver = FinalPlanCompletionDriver::new(self.installed_facts());
+        let loan = self.borrow_access();
+        let taken = loan
+            .body
+            .as_ref()
+            .and_then(|body| body.taken.as_ref())
+            .expect("the bound SHOW STATS request retains its read access");
+        let result = match driver
+            .plan_statistics(authorized, workers, scope, taken, cpu)
+            .await
+        {
+            Ok(Ok(plan)) => {
+                let validation = match self.read_connector() {
+                    Ok(connector) => connector.validate_statistics_scans(&plan.scans).await,
+                    Err(error) => Err(error),
+                };
+                match validation {
+                    Ok(()) => Ok(plan.estimates),
+                    Err(crate::connector_read_facts::ConnectorReadError::ActualExit(health)) => {
+                        return Err(self.select_health(health));
+                    }
+                    Err(error) => Err(error.into_compile().into()),
+                }
+            }
+            Ok(Err(error)) => Err(error),
+            Err(health) => return Err(self.select_health(health)),
         };
         drop(driver);
         self.close_description(loan, bindings).await?;

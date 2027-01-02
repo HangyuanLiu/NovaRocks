@@ -9,7 +9,7 @@ use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
 
-use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
+use novarocks_sql::semantic::CatalogSqlCommand;
 use novarocks_sql::sql_mode::{self, SqlSemanticSettings};
 
 use super::{
@@ -287,6 +287,7 @@ pub enum TrinoQueryAction {
     Explain(ast::Query),
     Validate(ast::Query),
     Io(ast::Query),
+    ShowStats(ast::Query),
     DistributedJson { query: ast::Query, logical: bool },
     ExplainAnalyze { query: ast::Query, verbose: bool },
 }
@@ -729,17 +730,17 @@ fn select_trino_statement_owner(
             ast::ShowCreateKind::Function => return unsupported("SHOW CREATE FUNCTION"),
         },
         Statement::ShowStats(node) => {
-            let ast::Relation::Table(table) = node.relation else {
-                return unsupported("SHOW STATS FOR a query");
+            use novarocks_sql_parser::build;
+            let query = match node.relation {
+                relation @ ast::Relation::Table(_) => {
+                    let select = build::select(vec![build::wildcard()], Some(relation), None, None)
+                        .expect("one wildcard projection");
+                    build::query(ast::SetExpr::Select(ast::AstBox::new(select)))
+                }
+                ast::Relation::TableSubquery(subquery) => subquery.into_inner().query.into_inner(),
+                _ => return unsupported("SHOW STATS relation"),
             };
-            if table.query_period.is_some() || table.branch.is_some() {
-                return unsupported("SHOW STATS FOR a versioned table");
-            }
-            Product(ProductSqlCommand::Statistics(
-                StatisticsSqlCommand::ShowStats {
-                    table: lower_object_name(&table.name),
-                },
-            ))
+            Query(TrinoQueryAction::ShowStats(query))
         }
         Statement::CreateRole(_) => return unsupported("CREATE ROLE"),
         Statement::DropRole(_) => return unsupported("DROP ROLE"),
@@ -838,7 +839,7 @@ mod tests {
         let source = "SHOW STATS FOR ice.db.orders";
         assert!(matches!(
             admit_trino_statement(source, parse_statement(source).unwrap()).unwrap(),
-            TrinoStatementAction::Product(ProductSqlCommand::Statistics(_)),
+            TrinoStatementAction::Query(TrinoQueryAction::ShowStats(_)),
         ));
         assert!(crate::statement_kind::StatementKind::ShowStats.is_row_kind());
     }
@@ -1147,13 +1148,25 @@ mod tests {
 
     #[test]
     fn existing_products_keep_name_parts_and_complex_leaves_require_preparation() {
-        let TrinoStatementAction::Product(ProductSqlCommand::Statistics(
-            StatisticsSqlCommand::ShowStats { table },
-        )) = admit(r#"SHOW STATS FOR lake."s.e"."t.n""#).unwrap()
-        else {
-            panic!("named statistics table")
-        };
-        assert_eq!(table.parts, ["lake", "s.e", "t.n"]);
+        for (source, query) in [
+            (
+                r#"SHOW STATS FOR lake."s.e"."t.n""#,
+                r#"SELECT * FROM lake."s.e"."t.n""#,
+            ),
+            (
+                "SHOW STATS FOR (SELECT 1 AS x, 2 AS x)",
+                "SELECT 1 AS x, 2 AS x",
+            ),
+        ] {
+            let TrinoStatementAction::Query(TrinoQueryAction::ShowStats(actual)) =
+                admit(source).unwrap()
+            else {
+                panic!("statistics query")
+            };
+            let expected = novarocks_sql_parser::parser::parse_query(query).unwrap();
+            let print = novarocks_sql_parser::printer::print_query;
+            assert_eq!(print(&actual).unwrap(), print(&expected).unwrap());
+        }
 
         let TrinoStatementAction::Product(ProductSqlCommand::Catalog(command)) =
             admit("DROP TABLE IF EXISTS lake.db.t").unwrap()

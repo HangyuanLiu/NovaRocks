@@ -58,6 +58,8 @@ use crate::iceberg::spec::Type;
 use crate::manifest::DataFileWithStats;
 use crate::manifest::{StatisticsFile, extract_data_files_with_requested_average_sizes_at};
 use crate::read_model::IcebergDataFileMetadata;
+#[path = "statistics/summary.rs"]
+mod summary;
 #[path = "statistics/temporal_bounds.rs"]
 mod temporal_bounds;
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
@@ -101,39 +103,6 @@ impl StatisticsReader for IcebergMetadata {
             .catalog_runtime()
             .block_on(async move { owner.read_statistics_async(request).await })
             .map_err(unavailable)?
-    }
-
-    fn prepare_scoped_summary_read(
-        &self,
-        request: novarocks_connector_api::connector::ConnectorTableRequest,
-        original: novarocks_connector_api::connector::ConnectorOriginalResultScope,
-    ) -> Result<
-        Arc<dyn novarocks_connector_api::connector::StatisticsSummaryReadOriginal>,
-        ConnectorError,
-    > {
-        self.validate_context(&request.context)?;
-        if crate::metadata::is_metadata_table_alias(&request.table.table) {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::Unsupported,
-                "SHOW STATS FOR does not support Iceberg metadata tables",
-            ));
-        }
-
-        if request
-            .context
-            .io_admission()
-            .and_then(std::sync::Weak::upgrade)
-            .is_none()
-        {
-            return Err(invalid(
-                "scoped statistics summary requires its original MIO source",
-            ));
-        }
-        Ok(scoped_cpu::StatisticsCpuOriginal::summary_read_source(
-            self.clone(),
-            request,
-            original,
-        ))
     }
 
     fn row_mutation_statistics_version(
@@ -205,7 +174,7 @@ impl StatisticsReader for IcebergMetadata {
             if snapshot_id.is_none()
                 && request.row_mutation_current.is_none()
                 && request.narrowed_read.is_none()
-                && manifest_volume
+                && (manifest_volume || request.metrics.is_display())
             {
                 let metrics = request
                     .metrics
@@ -213,6 +182,12 @@ impl StatisticsReader for IcebergMetadata {
                     .iter()
                     .cloned()
                     .map(|metric| {
+                        if !matches!(
+                            metric,
+                            StatisticsMetric::RowCount | StatisticsMetric::DataFileBytes
+                        ) {
+                            return (metric, incomplete("Empty snapshot has no file metrics"));
+                        }
                         let state =
                             StatisticsMetricState::Available(StatisticsMetricObservation::new(
                                 StatisticsMetricValue::U64(0),
@@ -342,12 +317,26 @@ impl StatisticsReader for IcebergMetadata {
                     field_ids.get(&column.to_ascii_lowercase()).copied()
                 })
                 .collect::<BTreeSet<_>>();
-            let mut ndv = observe_ancestor_ndv_from_metadata(
-                metadata,
-                snapshot_id,
-                &wanted_ndv,
-                observed.is_none_or(|source| source.snapshots == SnapshotLoading::All),
-            );
+            // Display keeps each sketch's original basis and propagates corrupt
+            // registrations. Ordinary planning can still use partial evidence.
+            let mut ndv = if request.metrics.is_display() {
+                AncestorNdvObservation {
+                    resolved: crate::statistics_ancestry::resolve_summary_ndv_from_metadata(
+                        metadata,
+                        snapshot_id,
+                        &wanted_ndv,
+                        || request.context.check_active(),
+                    )?,
+                    incomplete: BTreeSet::new(),
+                }
+            } else {
+                observe_ancestor_ndv_from_metadata(
+                    metadata,
+                    snapshot_id,
+                    &wanted_ndv,
+                    observed.is_none_or(|source| source.snapshots == SnapshotLoading::All),
+                )
+            };
             if !ndv.incomplete.is_empty()
                 && let Some(location) = physical
                     .table
@@ -543,6 +532,11 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     let expected = &request.data_version;
     let table_uuid = metadata.uuid().to_string();
     let arrow_schema = crate::scalar_integer_domain::metadata_sql_schema(metadata, schema)?;
+    let display_rows = request
+        .metrics
+        .is_display()
+        .then(|| summary::physical_row_count(files, || request.context.check_active()))
+        .transpose()?;
     let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
     for file in &files {
         for (field, source) in arrow_schema
@@ -599,24 +593,29 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     };
     let has_deletes = files.iter().any(|file| file.facts.has_deletes());
 
-    let mut metrics: BTreeMap<StatisticsMetric, StatisticsMetricState> = request
-        .metrics
-        .metrics()
-        .iter()
-        .filter(|metric| !matches!(metric, StatisticsMetric::ThetaNdv { .. }))
-        .cloned()
-        .map(|metric| {
-            let state = manifest_metric(
-                &metric,
-                &files,
-                &data_types,
-                field_ids,
-                has_deletes,
-                expected,
-            )?;
-            Ok((metric, state))
-        })
-        .collect::<Result<_, ConnectorError>>()?;
+    let mut metrics: BTreeMap<StatisticsMetric, StatisticsMetricState> =
+        if let Some(rows) = display_rows {
+            summary::metrics(metadata, schema, request, &files, rows, has_deletes)?
+        } else {
+            request
+                .metrics
+                .metrics()
+                .iter()
+                .filter(|metric| !matches!(metric, StatisticsMetric::ThetaNdv { .. }))
+                .cloned()
+                .map(|metric| {
+                    let state = manifest_metric(
+                        &metric,
+                        &files,
+                        &data_types,
+                        field_ids,
+                        has_deletes,
+                        expected,
+                    )?;
+                    Ok((metric, state))
+                })
+                .collect::<Result<_, ConnectorError>>()?
+        };
 
     let row_count_ceiling = row_count_ceiling(&metrics);
     for metric in request.metrics.metrics() {
@@ -1225,7 +1224,6 @@ pub fn statistics_collection_io_geometry() -> Result<
     async_publication::geometry(
         future3_bytes(IcebergMetadata::begin_collection_original_async)
             .max(IcebergMetadata::statistics_binding_future_bytes())
-            .max(scoped_cpu::StatisticsCpuOriginal::read_future_bytes())
             .max(future2_bytes(
                 IcebergStatisticsCollectionSession::prepare_original,
             ))

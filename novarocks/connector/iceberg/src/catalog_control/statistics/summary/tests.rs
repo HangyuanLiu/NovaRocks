@@ -16,8 +16,7 @@
 // under the License.
 
 //! Optional metrics and identity partitions follow the supported Iceberg facts.
-//! These local manifest projections protect the summary reader independently of
-//! optimizer evidence and need no network or external fixture.
+//! These local projections need no network or external fixture.
 use super::*;
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder, TableMetadata,
@@ -97,9 +96,9 @@ fn file(
         delete_files: Vec::new(),
     })
 }
-fn facts(metadata: &TableMetadata, files: &[StatisticsFile]) -> summary::ColumnFacts {
+fn facts(metadata: &TableMetadata, files: &[StatisticsFile]) -> super::ColumnFacts {
     let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
-    summary::column_facts(
+    super::column_facts(
         metadata,
         &metadata.current_schema().as_struct().fields()[0],
         &files,
@@ -233,31 +232,20 @@ fn decimal_and_timestamp_bounds_preserve_their_source_domains() {
     };
     let datum = crate::iceberg::spec::Datum::decimal_from_str("12345678.9012").unwrap();
     assert_eq!(
-        summary::bound(Some(datum.to_bytes().unwrap().as_ref()), &decimal).unwrap(),
+        super::bound(Some(datum.to_bytes().unwrap().as_ref()), &decimal).unwrap(),
         Some(12345678.9012)
     );
     let negative = crate::iceberg::spec::Datum::decimal_from_str("-0.0001").unwrap();
     assert_eq!(
-        summary::bound(Some(negative.to_bytes().unwrap().as_ref()), &decimal).unwrap(),
+        super::bound(Some(negative.to_bytes().unwrap().as_ref()), &decimal).unwrap(),
         Some(-0.0001)
     );
     assert_eq!(
-        summary::primitive_bound(
+        super::primitive_bound(
             &crate::iceberg::spec::PrimitiveLiteral::Long(-1),
             &PrimitiveType::Timestamptz
         ),
         Some(-1.0)
-    );
-    assert_eq!(
-        summary::column_type(&Type::Primitive(PrimitiveType::Timestamptz)),
-        novarocks_connector_types::StatisticsSummaryColumnType::Timestamp {
-            precision: 6,
-            with_time_zone: true
-        }
-    );
-    assert_eq!(
-        summary::column_type(&Type::Primitive(PrimitiveType::Fixed(7))),
-        novarocks_connector_types::StatisticsSummaryColumnType::FixedBinary { width: 7 }
     );
 }
 #[test]
@@ -267,11 +255,11 @@ fn no_data_files_have_no_column_facts() {
         (None, None, None, None)
     );
     assert_eq!(
-        summary::physical_row_count::<StatisticsFile>(&[], || Ok(())).unwrap(),
+        super::physical_row_count::<StatisticsFile>(&[], || Ok(())).unwrap(),
         0
     );
     assert_eq!(
-        summary::physical_row_count(
+        super::physical_row_count(
             &[
                 file(3, None, None, None, None),
                 file(2, None, None, None, None)
@@ -281,14 +269,4 @@ fn no_data_files_have_no_column_facts() {
         .unwrap(),
         5
     );
-}
-
-#[test]
-fn summary_metadata_aliases_are_classified_by_the_connector_vocabulary() {
-    for name in ["orders$files", "orders$history", "orders$snapshots"] {
-        assert!(crate::metadata::is_metadata_table_alias(name));
-    }
-    for name in ["orders", "orders$ordinary_name"] {
-        assert!(!crate::metadata::is_metadata_table_alias(name));
-    }
 }

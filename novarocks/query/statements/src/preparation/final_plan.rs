@@ -514,15 +514,76 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<Box<novarocks_sql::compiler::IoFacts>> {
+        Ok(
+            match self
+                .plan_display(
+                    authorized,
+                    workers,
+                    scope,
+                    taken,
+                    cpu,
+                    novarocks_sql::compiler::SqlCompilation::for_io,
+                )
+                .await?
+            {
+                Ok(SqlPlanningProgress::Io(value)) => Ok(value),
+                Ok(_) => Err(FinalPlanCompletionError::Compiler {
+                    message: Arc::from("Compilation returned an unexpected display result"),
+                }),
+                Err(error) => Err(error),
+            },
+        )
+    }
+
+    pub async fn plan_statistics(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<Box<novarocks_sql::compiler::SqlShowStatsPlan>> {
+        Ok(
+            match self
+                .plan_display(
+                    authorized,
+                    workers,
+                    scope,
+                    taken,
+                    cpu,
+                    novarocks_sql::compiler::SqlCompilation::for_statistics,
+                )
+                .await?
+            {
+                Ok(SqlPlanningProgress::Statistics(value)) => Ok(value),
+                Ok(_) => Err(FinalPlanCompletionError::Compiler {
+                    message: Arc::from("Compilation returned an unexpected display result"),
+                }),
+                Err(error) => Err(error),
+            },
+        )
+    }
+
+    async fn plan_display(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+        select: fn(
+            novarocks_sql::compiler::SqlCompilation,
+        ) -> Result<
+            novarocks_sql::compiler::SqlCompilation,
+            novarocks_sql::compiler::SqlCompileError,
+        >,
+    ) -> SqlCompletionCpuResult<SqlPlanningProgress> {
         let AuthorizedCompletion {
             compilation,
             facts,
             control,
         } = authorized;
-        let compilation = match compilation
-            .with_worker_count(workers)
-            .and_then(|c| c.for_io())
-        {
+        let compilation = match compilation.with_worker_count(workers).and_then(select) {
             Ok(compilation) => compilation,
             Err(error) => return Ok(Err(compiler_error(error))),
         };
@@ -530,18 +591,8 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
             Ok(progress) => progress,
             Err(error) => return Ok(Err(error)),
         };
-        Ok(
-            match self
-                .drive_to_stop(progress, &control, scope, taken, cpu)
-                .await?
-            {
-                Ok(SqlPlanningProgress::Io(facts)) => Ok(facts),
-                Ok(SqlPlanningProgress::Step(_)) => Err(FinalPlanCompletionError::Compiler {
-                    message: Arc::from("IO compilation returned a physical plan"),
-                }),
-                Err(error) => Err(error),
-            },
-        )
+        self.drive_to_stop(progress, &control, scope, taken, cpu)
+            .await
     }
 
     async fn drive(

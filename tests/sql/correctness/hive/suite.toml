@@ -63,3 +63,6 @@ primary = "catalog.listing"
 
 [case_functions.hive_metadata_aggregates]
 primary = "optimizer.aggregate"
+
+[case_functions.hive_show_stats]
+primary = "statistics"

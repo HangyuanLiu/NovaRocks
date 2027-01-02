@@ -217,6 +217,7 @@ async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfi
 }
 
 enum ExplainResult {
+    Statistics(novarocks_sql::compiler::SqlOutputEstimates),
     Json(String),
     LogicalJson(String),
     Valid,
@@ -401,6 +402,9 @@ impl ExplainStatementAction {
                     self.error.get_or_insert(error);
                 }
                 Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Statistics(output),
+                }) => self.raw_result = Some(Ok(ExplainResult::Statistics(output))),
+                Ok(PreparedExplain {
                     value: PreparedAsyncExplain::LogicalJson(body),
                 }) => self.raw_result = Some(Ok(ExplainResult::LogicalJson(body))),
                 Ok(PreparedExplain {
@@ -566,6 +570,9 @@ impl ExplainStatementAction {
                             )
                         })
                         .and_then(|producer| match result {
+                            ExplainResult::Statistics(output) => {
+                                super::show_stats::render_local(producer, &output)
+                            }
                             ExplainResult::Valid => producer.boolean_result("Valid", true),
                             ExplainResult::Json(body) => producer.plan_cell(body),
                             ExplainResult::LogicalJson(body) => producer
