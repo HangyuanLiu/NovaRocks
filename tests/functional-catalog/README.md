@@ -1847,6 +1847,7 @@ Plan inspection and general optimizer decisions visible in the plan
 **System secondary**
 
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-stats-visibility` · [definition](../system-test-runner/src/scenarios/hive_stats_visibility.rs)
 - `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 
 ### `optimizer.predicate`
@@ -2148,6 +2149,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/hive-split-pressure` · [definition](../system-test-runner/src/scenarios/hive_split_pressure.rs)
+- `system-scenario:connector/hive-stats-visibility` · [definition](../system-test-runner/src/scenarios/hive_stats_visibility.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 
@@ -2671,6 +2673,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 **SQL primary**
 
+- `sql-case:hive/hive_show_stats`
 - `sql-case:statistics/analyze_admission_errors`
 - `sql-case:statistics/analyze_ndv_join`
 - `sql-case:statistics/analyze_reordered_columns`
@@ -2708,6 +2711,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 **System primary**
 
+- `system-scenario:connector/hive-stats-visibility` · [definition](../system-test-runner/src/scenarios/hive_stats_visibility.rs)
 - `system-scenario:statistics/aggregate-and-collect-on-write` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 **System secondary**
@@ -2983,6 +2987,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
+- `system-scenario:connector/hive-stats-visibility` · [definition](../system-test-runner/src/scenarios/hive_stats_visibility.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)

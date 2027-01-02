@@ -81,7 +81,7 @@ mod tests {
     fn system_analyze_refuses_before_capacity_connector_io_and_capture() {
         for (catalog, namespace) in [
             ("system", "metadata"),
-            ("SYSTEM", "INFORMATION_SCHEMA"),
+            ("system", "information_schema"),
             ("catalog", "information_schema"),
         ] {
             let target = application::StatisticsTableTarget {

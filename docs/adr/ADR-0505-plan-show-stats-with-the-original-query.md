@@ -1,5 +1,5 @@
 ---
-id: ADR-0504
+id: ADR-0505
 title: "Plan SHOW STATS with the original query"
 domain: [sql-compiler, provider-spi, sql-language]
 status: active

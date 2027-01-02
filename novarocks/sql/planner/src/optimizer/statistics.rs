@@ -784,9 +784,6 @@ impl TableStatistics {
                     _ => Kind::Complex,
                 };
                 let size = kind.estimate_column_size(bytes, row_count, nulls, stat.grounded.ndv);
-                if row_count > 0 && stat.grounded.nulls.is_none() && stat.grounded.ndv.is_some() {
-                    stat.grounded.nulls = size.null_fraction;
-                }
                 stat.nulls_estimated =
                     matches!(base_column.nulls_fraction, StatValue::Known { .. })
                         || size.null_fraction.is_some();

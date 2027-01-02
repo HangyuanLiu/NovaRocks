@@ -287,3 +287,49 @@ fn mixed_union_uses_original_members_in_both_orders() {
         }
     }
 }
+
+#[test]
+fn display_preserves_fractional_filters_and_withholds_partial_cost_estimates() {
+    let mut arena = ScalarArena::new();
+    let key = column(&mut arena, 1, DataType::Int64);
+    let other = column(&mut arena, 2, DataType::Int64);
+    let eq = compare(&mut arena, key, BinOp::Eq, LiteralValue::Int(3));
+    let missing = compare(&mut arena, other, BinOp::Eq, LiteralValue::Int(7));
+    let id = ColumnId::new_for_test(1);
+    let mut key_stats = ColumnStatistic::for_type(&DataType::Int64);
+    key_stats.grounded = GroundedColumn {
+        ndv: Some(4.),
+        bounds: EstimatedRange::new(1., 4.),
+        nulls: Some(0.5),
+    };
+    let input = Statistics {
+        output_row_count: 4.,
+        grounded_rows: GroundedRows::Known(4.),
+        reported_scan_rows: Some(4.),
+        column_statistics: [
+            (id, key_stats),
+            (
+                ColumnId::new_for_test(2),
+                ColumnStatistic::for_type(&DataType::Int64),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let first = filter_statistics(&arena, input, &[eq], &mut work()).unwrap();
+    let display =
+        |stats| super::super::display::filtered_output(stats, &arena, &mut work()).unwrap();
+    let known = display(first.clone());
+    assert_eq!(first.grounded_rows.value(), Some(1.));
+    assert_eq!(known.grounded_rows.value(), Some(0.5));
+    assert_eq!(
+        known.column_statistics[&id].grounded.bounds.pair(),
+        Some((3., 3.))
+    );
+    let chained = filter_statistics(&arena, first, &[missing], &mut work()).unwrap();
+    assert_eq!(chained.grounded_rows.value(), Some(1.));
+    let unknown = display(chained);
+    assert_eq!(unknown.grounded_rows.value(), None);
+    assert_eq!(unknown.reported_scan_rows, None);
+    assert_eq!(unknown.column_statistics[&id].grounded.ndv, None);
+}

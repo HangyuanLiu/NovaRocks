@@ -181,7 +181,7 @@ optional	statement	67		1	SHOW COLUMNS FROM lake.s.t LIKE '%x' ESCAPE '!'	support
 optional	statement	67		2	SHOW COLUMNS FROM lake.s.t LIKE '%x' ESCAPE '!'	supported	accept	reviewed-grammar-path	none
 alternative	statement	67	showColumns	0	SHOW COLUMNS FROM lake.s.t LIKE '%x' ESCAPE '!'	supported	accept	reviewed-grammar-path	none
 alternative	statement	68	showStats	0	SHOW STATS FOR lake.ns.t	supported	accept	reviewed-grammar-path	none
-alternative	statement	69	showStatsForQuery	0	SHOW STATS FOR (SELECT id FROM lake.ns.t)	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	69	showStatsForQuery	0	SHOW STATS FOR (SELECT id FROM lake.ns.t)	supported	accept	reviewed-grammar-path	none
 optional	statement	70		1	SHOW CURRENT ROLES FROM cat	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	70		2	SHOW CURRENT ROLES FROM cat	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	70	showRoles	0	SHOW CURRENT ROLES FROM cat	parsed-not-supported	accept	reviewed-grammar-path	none

@@ -103,5 +103,9 @@ pub(crate) fn replies(corrupt: bool) -> Vec<Reply> {
         &[partition(sample[0], "1"), partition(sample[1], "2")],
     ));
     script.push(statistics(&sample, corrupt));
+    // The filtered side of a self join can have cached the first day
+    // before the other side requests this sample.
+    script.push(details(&[sample[1]], &[partition(sample[1], "2")]));
+    script.push(statistics(&[sample[1]], corrupt));
     script
 }

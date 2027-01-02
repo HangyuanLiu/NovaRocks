@@ -614,7 +614,7 @@ fn set_operations_keep_only_applicable_facts() {
         let mut stat = set_op_column_stat(0., ndv, nulls, 9., ndv, Confidence::Exact);
         stat.grounded = GroundedColumn {
             ndv: Some(ndv),
-            bounds: Some((0., ndv)),
+            bounds: EstimatedRange::new(0., ndv),
             nulls: Some(nulls),
         };
         set_op_child_group(&mut memo, rows, Confidence::Exact, "v", stat)
@@ -626,7 +626,7 @@ fn set_operations_keep_only_applicable_facts() {
     let stat = stat_by_name(&union.column_statistics, "k");
     assert_eq!(union.grounded_rows, GroundedRows::Known(110.));
     assert_eq!(stat.grounded.ndv, Some(31.));
-    assert_eq!(stat.grounded.bounds, Some((0., 30.)));
+    assert_eq!(stat.grounded.bounds.pair(), Some((0., 30.)));
     assert_eq!(stat.grounded.nulls, Some(10. / 110.));
     assert_eq!(stat.nulls_fraction, 10. / 110.);
     for (kind, n, ndv) in [
@@ -684,7 +684,12 @@ fn outer_padding_and_lossy_cast_remain_unusable_through_renaming() {
         );
         let stats = derive(plan, [non_null_table("a", 100, &[("x", 10.)])]);
         let facts = stat_by_name(&stats.column_statistics, "k1").grounded;
-        assert!(facts.ndv.is_none() && facts.bounds.is_none() && facts.nulls.is_none());
+        assert!(
+            facts.ndv.is_none()
+                && facts.bounds.low.is_none()
+                && facts.bounds.high.is_none()
+                && facts.nulls.is_none()
+        );
     }
 }
 
@@ -789,14 +794,15 @@ fn repeated_sets_and_ranges_replay_original_facts_across_memo_groups() {
         let stats = derive(plan.clone(), tables());
         let c = &stats.column_statistics[&stats.row_layout[0]];
         assert_eq!(c.trusted_ndv_value(), Some(2.));
-        assert_eq!(c.grounded.bounds, Some((1., 2.)));
+        assert_eq!(c.grounded.bounds.pair(), Some((1., 2.)));
         let stats = derive(filter(plan, values(&[2, 3])), tables());
         assert_eq!(rows(&stats), Some(5_000_000.));
         assert_eq!(stats.output_row_count, 5_000_000.);
         assert_eq!(
             stats.column_statistics[&stats.row_layout[0]]
                 .grounded
-                .bounds,
+                .bounds
+                .pair(),
             Some((2., 2.))
         );
     }

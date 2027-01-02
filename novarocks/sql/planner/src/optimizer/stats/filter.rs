@@ -417,6 +417,44 @@ pub(super) fn least(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     a.into_iter().chain(b).reduce(f64::min)
 }
 
+pub(super) fn constant_facts(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<GroundedColumn>, SqlCompileError> {
+    Ok(match endpoint::read(arena, expr, work)? {
+        Endpoint::Null => Some(GroundedColumn {
+            ndv: Some(0.),
+            nulls: Some(1.),
+            ..Default::default()
+        }),
+        Endpoint::Value(point) => Some(GroundedColumn {
+            ndv: Some(1.),
+            nulls: Some(0.),
+            bounds: EstimatedRange {
+                low: point.coordinate,
+                high: point.coordinate,
+            },
+        }),
+        Endpoint::Unsupported => None,
+    })
+}
+
+pub(super) fn grounded_output(
+    arena: &ScalarArena,
+    columns: &HashMap<ColumnId, ColumnStatistic>,
+    ids: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Estimate, SqlCompileError> {
+    let term = normalize(arena, ids, work)?;
+    group::Input {
+        arena,
+        lane: Lane::Grounded,
+        columns,
+    }
+    .evaluate(&term, &HashMap::new(), work)
+}
+
 pub(super) fn projected(arena: &ScalarArena, expr: ScalarId, stat: &mut ColumnStatistic) {
     let facts = converted_facts(arena, expr, Lane::Cost.facts(stat));
     write_cost(stat, facts);
@@ -469,31 +507,14 @@ pub(super) fn publish(stats: &mut Statistics, cost: Estimate, grounded: Estimate
         stats.row_count_confidence,
         cost.ratio,
     );
-    // The cost lane floors small estimates and tolerates missing selectivity.
-    // Public rows preserve fractions, and an unknown filter cannot publish
-    // the unfiltered count or expose the original column distribution.
-    let empty = stats.grounded_rows.value() == Some(0.);
-    stats.grounded_rows = if grounded.complete || empty {
-        stats.grounded_rows.map(|n| n * grounded.ratio)
-    } else {
-        GroundedRows::without_bound(&[stats.grounded_rows])
-    };
-    for (id, column) in &mut stats.column_statistics {
-        if !grounded.complete {
-            column.grounded = GroundedColumn::default();
-        } else if grounded.ratio < 1. && !grounded.columns.contains_key(id) {
-            column.grounded.bounds = Default::default();
-        }
-    }
+    stats.grounded_rows = stats.grounded_rows.map(|n| (n * grounded.ratio).max(1.));
     for (id, c) in cost.columns {
         if let Some(stat) = stats.column_statistics.get_mut(&id) {
             write_cost(stat, c);
         }
     }
     for (id, c) in grounded.columns {
-        if grounded.complete
-            && let Some(stat) = stats.column_statistics.get_mut(&id)
-        {
+        if let Some(stat) = stats.column_statistics.get_mut(&id) {
             stat.grounded = c;
         }
     }

@@ -434,7 +434,7 @@ SQL client
 
 - `novarocks/query/statements/src/preparation/final_plan.rs::plan_statistics` 规划 SHOW STATS 的表和查询两种输入。
   目标授权与逐扫描过滤要求沿用普通查询。优化后按输出位置和列标识从根取得估计，
-  `novarocks/query/statements/src/service/show_stats.rs` 在原窗口生成七列，见 [ADR-0504](docs/adr/ADR-0504-plan-show-stats-with-the-original-query.md)。
+  `novarocks/query/statements/src/service/show_stats.rs` 在原窗口生成七列，见 [ADR-0505](docs/adr/ADR-0505-plan-show-stats-with-the-original-query.md)。
 
 - `novarocks/query/statistics/src/{application,attempt_executor,service,publication}.rs`
   ANALYZE 在原语句的 Internal Root、冻结会话设置与 query permit 下完成 capture、计算与发布，

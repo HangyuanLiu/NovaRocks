@@ -55,7 +55,7 @@ fn relation(rows: f64, columns: &[Column]) -> Side {
         stat.grounded = GroundedColumn {
             ndv,
             nulls,
-            bounds: None,
+            bounds: Default::default(),
         };
         stat.base_rows = Some(rows);
         stats.column_statistics.insert(id(column), stat);
@@ -425,7 +425,7 @@ fn joined_keys_share_bounds_counts_and_their_whole_class() {
     let bounded = |side: &mut Side, column, bounds: (f64, f64)| {
         let stat = side.stats.column_statistics.get_mut(&id(column)).unwrap();
         (stat.min_value, stat.max_value) = bounds;
-        stat.grounded.bounds = Some(bounds);
+        stat.grounded.bounds = EstimatedRange::new(bounds.0, bounds.1);
     };
     let mut left = relation(
         1000.,
@@ -442,7 +442,7 @@ fn joined_keys_share_bounds_counts_and_their_whole_class() {
         assert_eq!((stat.min_value, stat.max_value), (50., 100.));
         assert_eq!(stat.trusted_ndv_value(), Some(40.));
         assert_eq!(stat.grounded.ndv, Some(40.));
-        assert_eq!(stat.grounded.bounds, Some((50., 100.)));
+        assert_eq!(stat.grounded.bounds.pair(), Some((50., 100.)));
     }
 }
 

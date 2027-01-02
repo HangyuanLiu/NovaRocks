@@ -48,7 +48,10 @@ fn normalize(
     rows: Option<f64>,
     mut facts: GroundedColumn,
 ) -> GroundedColumn {
-    if rows == Some(0.) || facts.ndv == Some(0.) {
+    // A published count can predate the current all-NULL snapshot. Without
+    // a published count the distinct-value metric stays unknown.
+    if rows == Some(0.) || facts.ndv == Some(0.) || (facts.ndv.is_some() && facts.nulls == Some(1.))
+    {
         return GroundedColumn {
             ndv: Some(0.),
             nulls: Some(1.),

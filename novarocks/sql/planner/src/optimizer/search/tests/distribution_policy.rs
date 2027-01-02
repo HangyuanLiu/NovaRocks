@@ -501,7 +501,7 @@ fn automatic_broadcast_uses_filtered_evidence_even_when_costs_are_lower() {
     use crate::common::{BinOp, LiteralValue};
     use crate::optimizer::memo::LogicalProperties;
     use crate::optimizer::scalar::HashableLiteral;
-    use crate::optimizer::statistics::{ColumnStatistic, GroundedColumn};
+    use crate::optimizer::statistics::{ColumnStatistic, EstimatedRange, GroundedColumn};
     use arrow::datatypes::DataType;
     use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 
@@ -546,7 +546,7 @@ fn automatic_broadcast_uses_filtered_evidence_even_when_costs_are_lower() {
         stat.grounded = GroundedColumn {
             ndv: d,
             nulls: (op == BinOp::Lt).then_some(0.),
-            bounds: Some((0., 1_000_000.)),
+            bounds: EstimatedRange::new(0., 1_000_000.),
         };
         stats.column_statistics.insert(id, stat);
         let k = memo.scalars.intern(

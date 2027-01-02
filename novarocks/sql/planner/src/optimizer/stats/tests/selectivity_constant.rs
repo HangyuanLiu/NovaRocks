@@ -128,7 +128,7 @@ fn range_stat(ndv: Option<f64>) -> ColumnStatistic {
         nulls_fraction: 0.2,
         grounded: GroundedColumn {
             ndv,
-            bounds: Some((0., 10.)),
+            bounds: EstimatedRange::new(0., 10.),
             nulls: Some(0.2),
         },
         confidence: Confidence::Exact,
@@ -640,7 +640,7 @@ fn timestamp_bounds_do_not_cross_a_date_cast_or_a_project_boundary() {
     let stat = stats.get_mut(&ts.column_id).unwrap();
     stat.min_value = micros(jan1);
     stat.max_value = micros(jan1 + 10);
-    stat.grounded.bounds = Some((stat.min_value, stat.max_value));
+    stat.grounded.bounds = EstimatedRange::new(stat.min_value, stat.max_value);
     stat.grounded.nulls = Some(0.);
     stat.nulls_fraction = 0.;
     let ts_id = column_scalar(&mut memo, &ts);
@@ -682,7 +682,11 @@ fn timestamp_bounds_do_not_cross_a_date_cast_or_a_project_boundary() {
             let stats = derive(&expr, &memo, &input(), &Control::default()).unwrap();
             let d = &stats.column_statistics[&date.column_id];
             assert!(!d.min_value.is_finite() && !d.max_value.is_finite());
-            assert!(d.grounded.bounds.is_none() && d.grounded.nulls.is_none());
+            assert!(
+                d.grounded.bounds.low.is_none()
+                    && d.grounded.bounds.high.is_none()
+                    && d.grounded.nulls.is_none()
+            );
             assert_eq!(d.nulls_estimated, cast_mode.is_none());
             group = memo.new_group(expr);
             memo.groups[group].logical_props = Some(LogicalProperties::from_statistics(
@@ -759,7 +763,11 @@ fn date_ranges_use_day_lengths_for_selected_constants_and_literal_endpoints() {
                 } else {
                     f64::INFINITY
                 };
-                stat.grounded.bounds = bounded.then_some((stat.min_value, stat.max_value));
+                stat.grounded.bounds = if bounded {
+                    EstimatedRange::new(stat.min_value, stat.max_value)
+                } else {
+                    EstimatedRange::default()
+                };
                 let mut stats = Statistics {
                     output_row_count: 2525.,
                     grounded_rows: GroundedRows::known(2525.),

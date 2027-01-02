@@ -22,6 +22,8 @@
 //! properties instead of recursing the `LogicalPlanNode` tree.
 
 // Design: ADR-0385 (docs/adr/ADR-0385-estimate-filters-from-their-original-input.md)
+mod display;
+pub(crate) use display::display_statistics;
 mod filter;
 mod join;
 pub(super) mod selection;
@@ -864,7 +866,6 @@ pub(crate) fn filter_statistics(
         filter::evaluate(arena, &input.columns, None, &evidence.conjuncts, work)?;
     stats.output_row_count = input.cost_rows;
     stats.row_count_confidence = input.confidence;
-    stats.reported_scan_rows = None;
     stats.grounded_rows = input.grounded_rows;
     stats.column_statistics = input.columns.clone();
     filter::publish(&mut stats, cost, grounded);

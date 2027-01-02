@@ -223,7 +223,9 @@ fn values_constants_read_actual_signedness_float_width_scale_and_largeint_domain
                 .unwrap()
                 .column_statistics
                 .values()
-                .all(|stat| stat.ndv_value().is_none() && stat.grounded.bounds.is_none())
+                .all(|stat| stat.ndv_value().is_none()
+                    && stat.grounded.bounds.low.is_none()
+                    && stat.grounded.bounds.high.is_none())
         );
     }
 }
@@ -349,7 +351,7 @@ fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
         stat.grounded = GroundedColumn {
             ndv: Some(4.),
             nulls: Some(0.),
-            bounds: Some((0., 1.)),
+            bounds: EstimatedRange::new(0., 1.),
         };
         let columns = HashMap::from([(id, stat)]);
         let control = Control::default();
@@ -382,7 +384,7 @@ fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
             grounded: GroundedColumn {
                 ndv: None,
                 nulls: Some(0.),
-                bounds: Some(bounds),
+                bounds: EstimatedRange::new(bounds.0, bounds.1),
             },
             ..ColumnStatistic::unknown()
         };
@@ -405,7 +407,7 @@ fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
             let c = &stats.column_statistics[&ColumnId::new_for_test(701)];
             assert_eq!(c.trusted_ndv_value(), Some(2.));
             assert_eq!(c.grounded.ndv, Some(2.));
-            assert_eq!(c.grounded.bounds, Some((0., 0.)));
+            assert_eq!(c.grounded.bounds.pair(), Some((0., 0.)));
             assert_eq!(c.grounded.nulls, Some(0.));
         }
     }

@@ -1147,7 +1147,7 @@ fn connector_or_ready_step(
     };
     if common.display_intent == SqlDisplayIntent::Statistics {
         let estimates = super::SqlOutputEstimates::from_root(
-            &tree.stats,
+            &crate::optimizer::stats::display_statistics(tree, control)?,
             &physical.output_columns,
             names,
             control,
