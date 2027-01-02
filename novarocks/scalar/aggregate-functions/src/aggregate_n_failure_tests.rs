@@ -208,7 +208,7 @@ fn kernel(
     };
     NKernel {
         contract: handle.contract().clone(),
-        keep_smallest: name == "min_n",
+        order: top_order(handle.contract(), name == "min_n"),
         local_stages: true,
     }
 }

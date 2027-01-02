@@ -22,7 +22,7 @@ use super::{
     aggregate_n::{NKernel as PhysicalKernel, validate_contract},
     aggregate_n_dispatch::NKernel,
     aggregate_n_largeint::NLargeIntKernel,
-    aggregate_window_adapter::tracked::prepare_fold,
+    aggregate_window_adapter::tracked::{admit_frame_modifiers, prepare_fold},
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -200,6 +200,26 @@ impl AggregateSignatureResolver for NOwner {
     }
 }
 impl PureFunctionMetadataOwner for NOwner {
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)?;
+        let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle else {
+            return Ok(());
+        };
+        if ordered {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        // FrameFold consumes the rows left after tuple DISTINCT on (value, n).
+        admit_frame_modifiers(selected, logical_argument_count, distinct, ordered, control)
+    }
+
     fn binding_resolver_owner(
         self: Arc<Self>,
     ) -> novarocks_functions::FunctionBindingResolverOwner {
@@ -418,8 +438,8 @@ impl NOwner {
                 validate_contract(&contract, &mut work)?;
                 work.flush().map_err(compile_failure)?;
                 NKernel::Physical(Arc::new(PhysicalKernel {
+                    order: crate::aggregate_n::top_order(&contract, self.keep_smallest),
                     contract,
-                    keep_smallest: self.keep_smallest,
                     local_stages: self.local_stages,
                 }))
             };

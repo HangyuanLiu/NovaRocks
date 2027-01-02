@@ -1,0 +1,6 @@
+-- query 1
+-- types	integer	timestamp(9) with time zone	timestamp(12)
+id	zoned	precise
+1	2024-01-02 01:00:00.123456789 Asia/Tokyo	2024-01-01 00:00:00.000000000001
+2	2024-01-01 10:00:00.987654321 UTC	2024-01-01 00:00:00.000000000002
+3	NULL	NULL

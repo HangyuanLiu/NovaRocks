@@ -257,8 +257,9 @@ impl PreparedWindowKernel for TrackedByWindow {
                             0,
                         ))
                     } else {
-                        scalar::build_scalar_array(
+                        scalar::build_typed_scalar_array(
                             self.contract.result_type().data_type(),
+                            Some(self.contract.result_type().value_type()),
                             values,
                             scalar_work,
                         )
@@ -362,7 +363,14 @@ impl WindowKernelPartition for ByPartition {
                         .row(ordinal)
                         .ok_or_else(|| invalid("tracked BY output Selection ordinal is absent"))?;
                     staging
-                        .push_original_read(&out.values, row, out.resources, work)
+                        .push_original_read(
+                            &out.values,
+                            row,
+                            self.owner.contract.result_type(),
+                            &self.allocator,
+                            out.resources,
+                            work,
+                        )
                         .map_err(WindowEvaluationFailure::from)?;
                     work.step()?;
                 }
@@ -379,8 +387,9 @@ impl WindowKernelPartition for ByPartition {
                     &self.allocator,
                     work,
                     |scalar_work| {
-                        scalar::build_scalar_array(
+                        scalar::build_typed_scalar_array(
                             self.owner.contract.result_type().data_type(),
+                            Some(self.owner.contract.result_type().value_type()),
                             values,
                             scalar_work,
                         )

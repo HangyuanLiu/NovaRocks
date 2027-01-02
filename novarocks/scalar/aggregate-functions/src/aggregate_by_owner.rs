@@ -19,7 +19,7 @@
 //! BY windows keep the first best key and its original nullable payload.
 
 use super::{
-    aggregate_by::{ByKernel, ByPreparationDomain, validate_contract},
+    aggregate_by::{ByKernel, validate_contract},
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -291,13 +291,9 @@ impl PureAggregateImplementation for ByOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<ByKernel>, KernelFailure> {
-        self.prepare_core(
-            input,
-            contract,
-            control,
-            ByPreparationDomain::InstalledAggregate,
-            || self.validate_selected(input.selected, input.request, control),
-        )
+        self.prepare_core(input, contract, control, || {
+            self.validate_selected(input.selected, input.request, control)
+        })
     }
     fn prepare_aggregate_checked(
         &self,
@@ -306,50 +302,14 @@ impl PureAggregateImplementation for ByOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(
-            input,
-            contract,
-            control,
-            ByPreparationDomain::InstalledAggregate,
-            || checked.require_binding_author(self.resolver.as_ref(), input),
-        )
+        self.prepare_core(input, contract, control, || {
+            checked.require_binding_author(self.resolver.as_ref(), input)
+        })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 
 impl PureAggregateWindowImplementation for ByOwner {
-    fn prepare_aggregate_for_window(
-        &self,
-        input: CallEffectInput<'_>,
-        contract: Arc<AggregateCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<ByKernel>, KernelFailure> {
-        self.prepare_core(
-            input,
-            contract,
-            control,
-            ByPreparationDomain::OriginalWindow,
-            || self.validate_selected(input.selected, input.request, control),
-        )
-    }
-
-    fn prepare_aggregate_for_window_checked(
-        &self,
-        input: CallEffectInput<'_>,
-        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
-        contract: Arc<AggregateCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<ByKernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(
-            input,
-            contract,
-            control,
-            ByPreparationDomain::OriginalWindow,
-            || checked.require_binding_author(self.resolver.as_ref(), input),
-        )
-        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
-    }
-
     fn prepare_aggregate_window(
         &self,
         aggregate: Arc<ByKernel>,
@@ -404,7 +364,6 @@ impl ByOwner {
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
-        preparation_domain: ByPreparationDomain,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<ByKernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -465,11 +424,11 @@ impl ByOwner {
                     ));
                 }
             }
-            validate_contract(&contract, preparation_domain, &mut work)?;
+            let arguments = validate_contract(&contract, self.direction, &mut work)?;
             work.flush().map_err(compile_failure)?;
             let prepared = Arc::new(ByKernel {
                 contract,
-                direction: self.direction,
+                arguments,
             });
             work.flush().map_err(compile_failure)?;
             Ok(prepared)

@@ -14,16 +14,17 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Original N admission, stable sort and scalar codec, over explicit storage.
-use super::aggregate_by_core::ByEncodeBuffer;
+//! Top-N limit, stable ordering and the outer aggregate state frame.
+use super::aggregate_value_codec::EncodeBuffer;
+use crate::aggregate_value_codec::{decode_value, encode_value};
 use allocator_api2::vec::Vec as ScalarVec;
 use arrow_array::{Array, ArrayRef, BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
-use arrow_buffer::i256;
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_scalar::{
-    self as scalar, AggScalarValue, ExtremaDirection, ScalarStateAllocator, ScalarWork,
+    self as scalar, AggScalarValue, RetainedOrder, ScalarStateAllocator, ScalarWork,
     TrackedAggScalarValue,
 };
+use novarocks_scalar_types::ValueTypeRef;
 use std::cmp::Ordering;
 #[path = "aggregate_n_source_failure.rs"]
 mod source_failure;
@@ -64,51 +65,6 @@ impl NSortResources for NoopSortResources {
     fn before_sort(
         &mut self,
         _len: usize,
-        _work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), novarocks_functions::KernelFailure> {
-        Ok(())
-    }
-}
-/// A reached decimal codec call owns its external scope until the original
-/// call and its temporary output end. Default callers add no observations.
-pub trait NCodecResources {
-    type Reservation;
-    fn before_decimal256_format(
-        &mut self,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<Self::Reservation, novarocks_functions::KernelFailure>;
-    fn after_decimal256_format(
-        &mut self,
-        _text: &str,
-        _capacity: usize,
-        _work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), novarocks_functions::KernelFailure> {
-        Ok(())
-    }
-    fn before_decimal256_parse(
-        &mut self,
-        text_bytes: usize,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<Self::Reservation, novarocks_functions::KernelFailure>;
-    fn after_decimal256_parse(
-        &mut self,
-        _work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), novarocks_functions::KernelFailure> {
-        Ok(())
-    }
-}
-struct NoopCodecResources;
-impl NCodecResources for NoopCodecResources {
-    type Reservation = ();
-    fn before_decimal256_format(
-        &mut self,
-        _work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), novarocks_functions::KernelFailure> {
-        Ok(())
-    }
-    fn before_decimal256_parse(
-        &mut self,
-        _text_bytes: usize,
         _work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
         Ok(())
@@ -166,7 +122,7 @@ impl<A: ScalarStateAllocator> NState<A> {
         value_row: usize,
         limits: &ArrayRef,
         limit_row: usize,
-        keep_smallest: bool,
+        order: &RetainedOrder,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
         self.update_from_arrays_with_sort_resources(
@@ -174,7 +130,7 @@ impl<A: ScalarStateAllocator> NState<A> {
             value_row,
             limits,
             limit_row,
-            keep_smallest,
+            order,
             &mut NoopSortResources,
             work,
         )
@@ -185,7 +141,7 @@ impl<A: ScalarStateAllocator> NState<A> {
         value_row: usize,
         limits: &ArrayRef,
         limit_row: usize,
-        keep_smallest: bool,
+        order: &RetainedOrder,
         resources: &mut R,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
@@ -204,61 +160,37 @@ impl<A: ScalarStateAllocator> NState<A> {
         if !self.initialized {
             self.init_limit_if_needed(parse_limit(limits, limit_row, work)?)?;
         }
-        let Some(value) =
-            scalar::tracked_scalar_from_array(values, value_row, &self.allocator, work)?
+        let Some(value) = scalar::tracked_scalar_from_typed_array(
+            values,
+            value_row,
+            Some(order.declaration()),
+            &self.allocator,
+            work,
+        )?
         else {
             return Ok(());
         };
-        self.push_value_with_sort_resources(value, keep_smallest, resources, work)
+        self.push_value_with_sort_resources(value, order, resources, work)
     }
     pub fn merge_from_array(
         &mut self,
         array: &ArrayRef,
         row: usize,
-        keep_smallest: bool,
+        order: &RetainedOrder,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
-        self.merge_from_array_with_sort_resources(
-            array,
-            row,
-            keep_smallest,
-            &mut NoopSortResources,
-            work,
-        )
+        self.merge_from_array_with_sort_resources(array, row, order, &mut NoopSortResources, work)
     }
     pub fn merge_from_array_with_sort_resources<R: NSortResources>(
         &mut self,
         array: &ArrayRef,
         row: usize,
-        keep_smallest: bool,
+        order: &RetainedOrder,
         resources: &mut R,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
-        self.merge_from_array_with_resources(
-            array,
-            row,
-            keep_smallest,
-            resources,
-            &mut NoopCodecResources,
-            work,
-        )
-    }
-    pub fn merge_from_array_with_resources<S: NSortResources, C: NCodecResources>(
-        &mut self,
-        array: &ArrayRef,
-        row: usize,
-        keep_smallest: bool,
-        sort_resources: &mut S,
-        codec_resources: &mut C,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), novarocks_functions::KernelFailure> {
-        let Some((limit, values)) = decode_payload_at_with_codec_resources(
-            array,
-            row,
-            &self.allocator,
-            codec_resources,
-            work,
-        )?
+        let Some((limit, values)) =
+            decode_payload_at(array, row, order.declaration(), &self.allocator, work)?
         else {
             return Ok(());
         };
@@ -268,13 +200,13 @@ impl<A: ScalarStateAllocator> NState<A> {
         self.init_limit_if_needed(limit)?;
         for value in values {
             work.step()?;
-            self.push_value_with_sort_resources(value, keep_smallest, sort_resources, work)?;
+            self.push_value_with_sort_resources(value, order, resources, work)?;
         }
         Ok(())
     }
     fn sort_values<R: NSortResources>(
         &mut self,
-        direction: ExtremaDirection,
+        order: &RetainedOrder,
         resources: &mut R,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
@@ -292,11 +224,8 @@ impl<A: ScalarStateAllocator> NState<A> {
                     return Ordering::Equal;
                 }
             };
-            let ordering = match direction.compare_tracked(left, right, work) {
-                Ok(order) => match direction {
-                    ExtremaDirection::Minimum => order,
-                    ExtremaDirection::Maximum => order.reverse(),
-                },
+            let ordering = match order.compare_refs(Some(left), Some(right), work) {
+                Ok(ordering) => ordering,
                 Err(error) => {
                     primary = Some(error);
                     Ordering::Equal
@@ -316,15 +245,15 @@ impl<A: ScalarStateAllocator> NState<A> {
     pub fn push_value(
         &mut self,
         value: TrackedAggScalarValue<A>,
-        keep_smallest: bool,
+        order: &RetainedOrder,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
-        self.push_value_with_sort_resources(value, keep_smallest, &mut NoopSortResources, work)
+        self.push_value_with_sort_resources(value, order, &mut NoopSortResources, work)
     }
     pub fn push_value_with_sort_resources<R: NSortResources>(
         &mut self,
         value: TrackedAggScalarValue<A>,
-        keep_smallest: bool,
+        order: &RetainedOrder,
         resources: &mut R,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
@@ -344,12 +273,7 @@ impl<A: ScalarStateAllocator> NState<A> {
             .payload_bytes
             .checked_add(retained)
             .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
-        let direction = if keep_smallest {
-            ExtremaDirection::Minimum
-        } else {
-            ExtremaDirection::Maximum
-        };
-        self.sort_values(direction, resources, work)?;
+        self.sort_values(order, resources, work)?;
         if self.values.len() > self.limit {
             for value in &self.values[self.limit..] {
                 work.step()?;
@@ -361,17 +285,9 @@ impl<A: ScalarStateAllocator> NState<A> {
         }
         Ok(())
     }
-    pub fn serialize<B: ByEncodeBuffer>(
+    pub fn serialize<B: EncodeBuffer>(
         &self,
         out: &mut B,
-        work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), novarocks_functions::KernelFailure> {
-        self.serialize_with_codec_resources(out, &mut NoopCodecResources, work)
-    }
-    pub fn serialize_with_codec_resources<B: ByEncodeBuffer, R: NCodecResources>(
-        &self,
-        out: &mut B,
-        resources: &mut R,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
         out.append(
@@ -385,7 +301,7 @@ impl<A: ScalarStateAllocator> NState<A> {
         )?;
         for value in &self.values {
             work.step()?;
-            encode_scalar(out, value, resources, work)?;
+            encode_value(value, out, work)?;
         }
         Ok(())
     }
@@ -427,16 +343,8 @@ pub fn parse_limit(
 pub fn decode_payload_at<A: ScalarStateAllocator>(
     array: &ArrayRef,
     row: usize,
+    declaration: &ValueTypeRef,
     allocator: &A,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<DecodedNValue<A>, novarocks_functions::KernelFailure> {
-    decode_payload_at_with_codec_resources(array, row, allocator, &mut NoopCodecResources, work)
-}
-pub fn decode_payload_at_with_codec_resources<A: ScalarStateAllocator, R: NCodecResources>(
-    array: &ArrayRef,
-    row: usize,
-    allocator: &A,
-    resources: &mut R,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<DecodedNValue<A>, novarocks_functions::KernelFailure> {
     work.step()?;
@@ -491,6 +399,13 @@ pub fn decode_payload_at_with_codec_resources<A: ScalarStateAllocator, R: NCodec
     let mut pos = 0usize;
     let limit = read_u32(payload, &mut pos, "limit")? as usize;
     let count = read_u32(payload, &mut pos, "count")? as usize;
+    let mut input = &payload[pos..];
+    // Each retained non-null value has at least a type tag.
+    if limit > MAX_TOP_N as usize || count > limit || count > input.len() {
+        return Err(source_failure::malformed(
+            "invalid min_n/max_n limit or value count",
+        ));
+    }
     let mut values = scalar::aggregate_vec_with_capacity(
         allocator,
         count,
@@ -499,9 +414,12 @@ pub fn decode_payload_at_with_codec_resources<A: ScalarStateAllocator, R: NCodec
     )?;
     for _ in 0..count {
         work.step()?;
-        values.push(decode_scalar(
-            payload, &mut pos, allocator, resources, work,
-        )?);
+        values.push(decode_value(&mut input, declaration, allocator, work)?);
+    }
+    if !input.is_empty() {
+        return Err(source_failure::malformed(
+            "min_n/max_n state has trailing bytes",
+        ));
     }
     Ok(Some((limit, values)))
 }
@@ -537,181 +455,6 @@ fn need_len(
         )));
     }
     Ok(())
-}
-
-fn encode_scalar<A: ScalarStateAllocator, B: ByEncodeBuffer, R: NCodecResources>(
-    out: &mut B,
-    value: &TrackedAggScalarValue<A>,
-    resources: &mut R,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<(), novarocks_functions::KernelFailure> {
-    work.step()?;
-    match value {
-        TrackedAggScalarValue::Bool(v) => {
-            out.push(1)?;
-            out.push(if *v { 1 } else { 0 })?;
-        }
-        TrackedAggScalarValue::Int64(v) => {
-            out.push(2)?;
-            out.append(&v.to_le_bytes(), work)?;
-        }
-        TrackedAggScalarValue::Float64(v) => {
-            out.push(3)?;
-            out.append(&v.to_bits().to_le_bytes(), work)?;
-        }
-        TrackedAggScalarValue::Utf8(v) => {
-            out.push(4)?;
-            let len = source_failure::encoded_len(source_failure::Length::Utf8, v.len())?;
-            out.append(&len.to_le_bytes(), work)?;
-            out.append(v, work)?;
-        }
-        TrackedAggScalarValue::Date32(v) => {
-            out.push(5)?;
-            out.append(&v.to_le_bytes(), work)?;
-        }
-        TrackedAggScalarValue::Timestamp(v) => {
-            out.push(6)?;
-            out.append(&v.to_le_bytes(), work)?;
-        }
-        TrackedAggScalarValue::Decimal128(v) => {
-            out.push(7)?;
-            out.append(&v.to_le_bytes(), work)?;
-        }
-        TrackedAggScalarValue::Decimal256(v) => {
-            out.push(11)?;
-            let lease = resources.before_decimal256_format(work)?;
-            // |i256| < 10^77, so sign plus decimal magnitude fits 78 bytes.
-            // Own this one output allocation before the SDK's chunked Display
-            // writes; its text and the original codec/drop order stay the same.
-            let mut text = String::with_capacity(78);
-            use std::fmt::Write as _;
-            write!(&mut text, "{v}")
-                .expect("a Display implementation returned an error unexpectedly");
-            resources.after_decimal256_format(&text, text.capacity(), work)?;
-            let len = source_failure::encoded_len(source_failure::Length::DecimalText, text.len())?;
-            out.append(&len.to_le_bytes(), work)?;
-            out.append(text.as_bytes(), work)?;
-            // The returned OWN String ends before either reservation.
-            // On an error, reverse declaration order preserves the same rule.
-            drop(text);
-            drop(lease);
-        }
-        other => {
-            return Err(source_failure::contract(format_args!(
-                "min_n/max_n does not support serialized value {:?}",
-                other
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn decode_scalar<A: ScalarStateAllocator, R: NCodecResources>(
-    bytes: &[u8],
-    pos: &mut usize,
-    allocator: &A,
-    resources: &mut R,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<TrackedAggScalarValue<A>, novarocks_functions::KernelFailure> {
-    work.step()?;
-    need_len(bytes, *pos, 1, "tag")?;
-    let tag = bytes[*pos];
-    *pos += 1;
-    match tag {
-        1 => {
-            need_len(bytes, *pos, 1, "bool")?;
-            let value = bytes[*pos] != 0;
-            *pos += 1;
-            Ok(TrackedAggScalarValue::Bool(value))
-        }
-        2 => {
-            need_len(bytes, *pos, 8, "int64")?;
-            let value = i64::from_le_bytes(
-                bytes[*pos..*pos + 8]
-                    .try_into()
-                    .map_err(|source| source_failure::slice("int64", source))?,
-            );
-            *pos += 8;
-            Ok(TrackedAggScalarValue::Int64(value))
-        }
-        3 => {
-            need_len(bytes, *pos, 8, "float64")?;
-            let bits = u64::from_le_bytes(
-                bytes[*pos..*pos + 8]
-                    .try_into()
-                    .map_err(|source| source_failure::slice("float64", source))?,
-            );
-            *pos += 8;
-            Ok(TrackedAggScalarValue::Float64(f64::from_bits(bits)))
-        }
-        4 => {
-            let len = read_u32(bytes, pos, "utf8_len")? as usize;
-            need_len(bytes, *pos, len, "utf8")?;
-            let raw = &bytes[*pos..*pos + len];
-            for _ in raw {
-                work.step()?;
-            }
-            work.flush()?;
-            std::str::from_utf8(raw).map_err(|source| source_failure::utf8("utf8", source))?;
-            let value = scalar::scalar_bytes(allocator.clone(), raw, work)?;
-            *pos += len;
-            Ok(TrackedAggScalarValue::Utf8(
-                scalar::ScalarSlice::from_exact(value),
-            ))
-        }
-        5 => {
-            need_len(bytes, *pos, 4, "date32")?;
-            let value = i32::from_le_bytes(
-                bytes[*pos..*pos + 4]
-                    .try_into()
-                    .map_err(|source| source_failure::slice("date32", source))?,
-            );
-            *pos += 4;
-            Ok(TrackedAggScalarValue::Date32(value))
-        }
-        6 => {
-            need_len(bytes, *pos, 8, "timestamp")?;
-            let value = i64::from_le_bytes(
-                bytes[*pos..*pos + 8]
-                    .try_into()
-                    .map_err(|source| source_failure::slice("timestamp", source))?,
-            );
-            *pos += 8;
-            Ok(TrackedAggScalarValue::Timestamp(value))
-        }
-        7 => {
-            need_len(bytes, *pos, 16, "decimal128")?;
-            let value = i128::from_le_bytes(
-                bytes[*pos..*pos + 16]
-                    .try_into()
-                    .map_err(|source| source_failure::slice("decimal128", source))?,
-            );
-            *pos += 16;
-            Ok(TrackedAggScalarValue::Decimal128(value))
-        }
-        11 => {
-            let len = read_u32(bytes, pos, "decimal256_len")? as usize;
-            need_len(bytes, *pos, len, "decimal256")?;
-            for _ in &bytes[*pos..*pos + len] {
-                work.step()?;
-            }
-            work.flush()?;
-            let text = std::str::from_utf8(&bytes[*pos..*pos + len])
-                .map_err(|source| source_failure::utf8("decimal256", source))?;
-            *pos += len;
-            let lease = resources.before_decimal256_parse(text.len(), work)?;
-            let value = text
-                .parse::<i256>()
-                .map_err(source_failure::decimal_parse)?;
-            resources.after_decimal256_parse(work)?;
-            drop(lease);
-            Ok(TrackedAggScalarValue::Decimal256(value))
-        }
-        other => Err(source_failure::malformed(format_args!(
-            "min_n/max_n decode unknown tag {}",
-            other
-        ))),
-    }
 }
 
 #[cfg(test)]

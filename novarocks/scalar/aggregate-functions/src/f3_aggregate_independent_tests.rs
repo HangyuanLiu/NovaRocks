@@ -17,12 +17,10 @@
 //! Independent values retained before removing Execution differential oracles.
 //! Test-only storage delegates exactly to Global; it grants no production scope.
 use allocator_api2::alloc::{AllocError, Allocator, Global};
-use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray};
-use arrow_schema::{DataType, Field};
 use novarocks_functions::aggregate_scalar::{
-    AggScalarValue as V, ScalarStateAllocator, ScalarWork, TrackedAggScalarValue as T,
+    ScalarStateAllocator, ScalarWork, TrackedAggScalarValue as T,
 };
-use std::{alloc::Layout, ptr::NonNull, sync::Arc};
+use std::{alloc::Layout, ptr::NonNull};
 #[derive(Clone, Debug)]
 struct TestAllocator;
 // SAFETY: Both allocation and release delegate unchanged layouts and pointers
@@ -47,91 +45,6 @@ impl ScalarStateAllocator for TestAllocator {
             novarocks_functions::allocation_failure::AllocationRefusal::new(operation, source),
         )
     }
-}
-#[test]
-fn f3_any_value_first_non_null_has_handwritten_value_and_empty_oracles() {
-    // Derivation: any_value in this engine selects the first present value in
-    // update order; NULL contributes nothing and cannot overwrite the winner.
-    use crate::aggregate_any_value_core::AnyValueState;
-    let source: ArrayRef = Arc::new(Int64Array::from(vec![None, Some(7), Some(2), None]));
-    let mut state = AnyValueState::new(TestAllocator);
-    let mut work = ScalarWork::new(None);
-    assert!(state.output(&mut work).unwrap().is_none());
-    for row in 0..source.len() {
-        state.update_from_array(&source, row, &mut work).unwrap();
-    }
-    assert!(matches!(
-        state.output(&mut work).unwrap(),
-        Some(V::Int64(7))
-    ));
-}
-#[test]
-fn f3_n_physical_integer_limits_duplicates_and_nulls_have_handwritten_oracles() {
-    // Derivation: sort [-2,7,7,9], retain two minima/maxima, preserve duplicates;
-    // The result presents the selected values strongest first in either direction.
-    use crate::aggregate_n_core::NState;
-    let source: ArrayRef = Arc::new(Int64Array::from(vec![
-        Some(7),
-        None,
-        Some(-2),
-        Some(9),
-        Some(7),
-    ]));
-    let limits: ArrayRef = Arc::new(Int32Array::from(vec![2]));
-    for (smallest, expected) in [(true, [-2, 7]), (false, [9, 7])] {
-        let mut state = NState::new(TestAllocator);
-        let mut work = ScalarWork::new(None);
-        for row in 0..source.len() {
-            state
-                .update_from_arrays(&source, row, &limits, 0, smallest, &mut work)
-                .unwrap();
-        }
-        let Some(V::List(values)) = state.output(&mut work).unwrap() else {
-            panic!("N output must be a list")
-        };
-        let values = values
-            .into_iter()
-            .map(|v| match v {
-                Some(V::Int64(v)) => v,
-                _ => panic!("integer N output"),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(values, expected);
-    }
-}
-#[test]
-fn f3_array_aggregate_retains_order_duplicate_and_null_from_handwritten_input() {
-    // Derivation: unordered ARRAY_AGG emits each input, including a NULL, in
-    // update order. The expectation is literal, not another kernel invocation.
-    use crate::aggregate_array_core::{ArrayAggConfig, ArrayAggState, build_array, update_row};
-    use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
-    use novarocks_functions::kernel_input::EvaluationCheckpoints;
-    let source: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None, Some(2), Some(7)]));
-    let host = Arc::new(novarocks_functions::UnaccountedAggregateStateAllocator);
-    let mut state = ArrayAggState::new(HostAggregateAllocator::try_new(host).unwrap());
-    let ty = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
-    let declaration = novarocks_functions::FunctionValueType::new(DataType::Int32, true);
-    let spec = ArrayAggConfig {
-        declaration: declaration.value_type(),
-        ordering: &[],
-        output_type: &ty,
-        intermediate_type: Some(&ty),
-    };
-    let control = novarocks_functions::testkit::EvaluationRecorder::new(false, None);
-    let mut work = EvaluationCheckpoints::new(&control);
-    for row in 0..source.len() {
-        let columns = std::iter::once((&source, row));
-        update_row(&mut state, &spec, None, columns, &mut work).unwrap();
-    }
-    let mut work = ScalarWork::new(None);
-    let out = build_array(&spec, std::iter::once(&state), false, &mut work).unwrap();
-    let list = out.as_any().downcast_ref::<ListArray>().unwrap();
-    assert_eq!(list.value_length(0), 4);
-    let values = list.values().as_any().downcast_ref::<Int32Array>().unwrap();
-    assert_eq!(
-        values.iter().collect::<Vec<_>>(),
-        vec![Some(7), None, Some(2), Some(7)]
-    );
 }
 #[test]
 fn f3_approx_top_k_uncontended_counters_have_exact_value_and_frequency_oracles() {

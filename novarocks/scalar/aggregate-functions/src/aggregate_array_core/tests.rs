@@ -17,8 +17,10 @@
 
 //! Observe private typed output errors and the exact ordering checkpoint.
 use super::*;
+use arrow_array::{Float64Array, Int64Array};
+use arrow_schema::Field;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_functions::FunctionValueType;
+use novarocks_functions::signature::declared_list;
 use novarocks_functions::testkit::EvaluationRecorder;
 use std::error::Error;
 
@@ -29,7 +31,7 @@ fn actual_whole_array_numeric_refusal_keeps_the_integer_source() {
         (DataType::Int16, 32768),
         (DataType::Int32, i64::from(i32::MAX) + 1),
     ] {
-        let failure = build_scalar_array(
+        let failure = build_tracked_scalar_array(
             &ty,
             None,
             vec![Some(&Scalar::Int64(value))],
@@ -65,7 +67,7 @@ fn actual_list_constructor_refusal_releases_its_input_field() {
     .unwrap();
     let mut items = ScalarVec::with_capacity_in(1, allocator);
     items.push(None);
-    let failure = build_scalar_array(
+    let failure = build_tracked_scalar_array(
         &ty,
         None,
         vec![Some(&TrackedAggScalarValue::List(
@@ -190,10 +192,8 @@ fn ordinary_array_merge_keeps_positions_and_candidates_across_runs() {
     let control = EvaluationRecorder::new(false, None);
     let work = &mut EvaluationCheckpoints::new(&control);
     let item = Arc::new(Field::new("item", DataType::Utf8, true));
-    let list_type = DataType::List(item.clone());
-    let declaration = FunctionValueType::new(DataType::Utf8, true);
+    let list_type = declared_list(&FunctionValueType::new(DataType::Utf8, true), true).unwrap();
     let spec = ArrayAggConfig {
-        declaration: declaration.value_type(),
         ordering: &[],
         output_type: &list_type,
         intermediate_type: Some(&list_type),
@@ -286,7 +286,7 @@ fn array_distinct_compares_complete_values_that_share_a_hash() {
 fn array_distinct_keeps_the_first_arrival_that_a_stable_sort_would_keep() {
     let ty = FunctionValueType::new(DataType::Float64, true);
     let distinct = typed(&ty);
-    let list = DataType::List(Arc::new(Field::new("item", DataType::Float64, true)));
+    let list = declared_list(&ty, true).unwrap();
     let nan = f64::from_bits(0x7ff8_0000_0000_0041);
     let other_nan = f64::from_bits(0xfff8_0000_0000_0042);
     let forward = vec![
@@ -351,7 +351,6 @@ fn array_distinct_keeps_the_first_arrival_that_a_stable_sort_would_keep() {
             let ordering = order
                 .map(|(ascending, nulls_first)| [RetainedOrder::new(&ty, ascending, nulls_first)]);
             let spec = ArrayAggConfig {
-                declaration: ty.value_type(),
                 ordering: ordering.as_ref().map_or(&[], |keys| keys.as_slice()),
                 output_type: &list,
                 intermediate_type: None,
@@ -394,14 +393,13 @@ fn array_distinct_state_is_bounded_by_its_classes_not_its_input() {
     const CLASSES: usize = 1000;
     let ty = FunctionValueType::new(DataType::Int64, false);
     let distinct = typed(&ty);
-    let list = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
+    let list = declared_list(&ty, true).unwrap();
     let array: ArrayRef = Arc::new(Int64Array::from_iter_values(0..CLASSES as i64));
     let ordering = [RetainedOrder::new(&ty, false, false)];
     let control = EvaluationRecorder::new(false, None);
     let work = &mut EvaluationCheckpoints::new(&control);
     for ordering in [&[][..], &ordering[..]] {
         let spec = ArrayAggConfig {
-            declaration: ty.value_type(),
             ordering,
             output_type: &list,
             intermediate_type: ordering.is_empty().then_some(&list),
@@ -436,4 +434,95 @@ fn array_distinct_state_is_bounded_by_its_classes_not_its_input() {
         assert!(state.is_empty());
         assert_eq!(state.retained_bytes(), 0);
     }
+}
+
+// The intermediate state is private. An ordered SQL call currently binds a
+// single phase, so exercise the parallel list codec and its merge here.
+#[test]
+fn ordered_state_preserves_each_zoned_key_before_sorting() {
+    use novarocks_functions::signature::declared_struct;
+    use novarocks_functions::testkit::TemporalOutputBuilder;
+    use novarocks_scalar_types::{
+        TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey, ValueKind,
+        ValueLayout, ValueTypeStorageLifetime,
+    };
+
+    let temporal = TemporalType::TimestampWithTimeZone(TemporalPrecision::NANOSECONDS);
+    let storage = ValueTypeStorageLifetime::pure();
+    let key = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::Temporal(temporal), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(&temporal.carrier(), storage).unwrap(),
+    )
+    .unwrap();
+    let list = declared_list(&FunctionValueType::new(DataType::Int64, true), true).unwrap();
+    let intermediate = declared_struct(
+        vec![
+            ("c0".into(), list.clone()),
+            ("c1".into(), declared_list(&key, true).unwrap()),
+        ],
+        true,
+    )
+    .unwrap();
+    let spec = ArrayAggConfig {
+        ordering: &[RetainedOrder::new(&key, true, false)],
+        output_type: &list,
+        intermediate_type: Some(&intermediate),
+    };
+    let mut keys = TemporalOutputBuilder::new(
+        novarocks_functions::temporal_cast::Type::Temporal(temporal),
+        3,
+    )
+    .unwrap();
+    for (fraction, offset) in [(2000, 0), (1000, 60), (1000, 0)] {
+        keys.temporal(
+            temporal,
+            TemporalValue::TimestampWithTimeZone {
+                instant: TemporalMicros::new(0, fraction).unwrap(),
+                zone: TimeZoneKey::from_offset_minutes(offset).unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    let keys = keys.finish();
+    let payload: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
+    let control = EvaluationRecorder::new(false, None);
+    let work = &mut EvaluationCheckpoints::new(&control);
+    let mut state = ArrayAggState::new(allocator());
+    for row in 0..3 {
+        update_row(
+            &mut state,
+            &spec,
+            None,
+            [(&payload, row), (&keys, row)].into_iter(),
+            work,
+        )
+        .unwrap();
+    }
+    let build = |state: &ArrayAggState, intermediate| {
+        build_array(
+            &spec,
+            [state].into_iter(),
+            intermediate,
+            &mut ScalarWork::new(None),
+        )
+        .unwrap()
+    };
+    let wire = build(&state, true);
+    assert_eq!(wire.data_type(), intermediate.data_type());
+    let columns = wire.as_any().downcast_ref::<StructArray>().unwrap();
+    let column = columns
+        .column(1)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert_eq!(column.values().to_data(), keys.to_data());
+    let mut merged = ArrayAggState::new(allocator());
+    merge_row(&mut merged, &spec, None, &wire, 0, work).unwrap();
+    assert_eq!(build(&merged, true).to_data(), wire.to_data());
+    let result = build(&merged, false);
+    let values = result.as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(
+        values.values().to_data(),
+        Int64Array::from(vec![2, 3, 1]).to_data()
+    );
 }

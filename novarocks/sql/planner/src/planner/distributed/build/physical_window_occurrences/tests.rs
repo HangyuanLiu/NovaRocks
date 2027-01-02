@@ -1588,11 +1588,8 @@ fn analyze_window_admission_sql(sql: &str) -> Result<(), crate::analyze_error::A
 
 #[test]
 fn window_missing_profiles_are_named_at_actual_sql_binding_before_package_emission() {
-    for sql in [
-        "SELECT map_agg(1, 'x') OVER ()",
-        "SELECT min(DISTINCT 7, 2) OVER ()",
-        "SELECT max(DISTINCT 7, 2) OVER ()",
-    ] {
+    {
+        let sql = "SELECT map_agg(1, 'x') OVER ()";
         let error = analyze_window_admission_sql(sql).expect_err("static capability refusal");
         assert_eq!(
             error.kind(),
@@ -1619,6 +1616,8 @@ fn window_missing_profiles_are_named_at_actual_sql_binding_before_package_emissi
         "SELECT max(7) OVER ()",
         "SELECT min(7, 2) OVER ()",
         "SELECT max(7, 2) OVER ()",
+        "SELECT min(DISTINCT 7, 2) OVER ()",
+        "SELECT max(DISTINCT 7, 2) OVER ()",
         "SELECT any_value(DISTINCT 7) OVER ()",
         "SELECT arbitrary(DISTINCT 7) OVER ()",
         "SELECT lead('x') OVER (ORDER BY 1)",

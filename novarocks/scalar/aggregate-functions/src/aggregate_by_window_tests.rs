@@ -785,23 +785,30 @@ fn by_window_tracked_actual_large_utf8_rejection_preserves_contract() {
     use novarocks_functions::aggregate_scalar::{self as scalar, ScalarWork};
     let values: ArrayRef = Arc::new(arrow_array::LargeStringArray::from(vec!["a", "b"]));
     let keys: ArrayRef = Arc::new(StringArray::from(vec!["a", "z"]));
-    // Read the SAME original update reader directly, not a replacement
-    // decoder or an inferred normalization from the declared wide type.
+    // A physical wide offset column has no installed payload reader or builder.
+    let ty = FunctionValueType::new(DataType::LargeUtf8, true);
     let raw_host = Arc::new(WindowHost::default());
     let allocator = novarocks_functions::aggregate_host_allocator::HostAggregateAllocator::try_new(
         raw_host.clone(),
     )
     .unwrap();
-    let raw = scalar::tracked_scalar_from_array(&values, 0, &allocator, &mut ScalarWork::new(None))
-        .unwrap_err();
+    let raw = scalar::tracked_scalar_from_typed_array(
+        &values,
+        0,
+        Some(ty.value_type()),
+        &allocator,
+        &mut ScalarWork::new(None),
+    )
+    .unwrap_err();
     assert_eq!(
         raw.to_string(),
         "unsupported tracked scalar type: LargeUtf8"
     );
     drop(allocator);
     raw_host.zero();
-    let raw = scalar::build_scalar_array(
-        &DataType::LargeUtf8,
+    let raw = scalar::build_typed_scalar_array(
+        ty.data_type(),
+        Some(ty.value_type()),
         vec![None, None],
         &mut ScalarWork::new(None),
     )
@@ -810,12 +817,7 @@ fn by_window_tracked_actual_large_utf8_rejection_preserves_contract() {
     for name in ["max_by", "min_by"] {
         let catalog =
             super::super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
-        let prepared = window_kernel_with_catalog(
-            name,
-            FunctionValueType::new(DataType::LargeUtf8, true),
-            text_type(),
-            &catalog,
-        );
+        let prepared = window_kernel_with_catalog(name, ty.clone(), text_type(), &catalog);
         let args = [
             EvaluatedArgument::Column(&values),
             EvaluatedArgument::Column(&keys),

@@ -72,7 +72,7 @@ fn build(
     let mut checkpoints = EvaluationCheckpoints::new(control);
     let mut work = ScalarWork::new(Some(&mut checkpoints));
     if observed {
-        build_scalar_array_with_largeint_observation(ty, values, &mut work)
+        build_scalar_array_with_largeint_observation(ty, None, values, &mut work)
     } else {
         build_scalar_array(ty, values, &mut work)
     }
@@ -191,9 +191,13 @@ fn scalar_largeint_mismatch_is_contract_before_builder_and_control_is_required()
         );
         assert!(control.calls.lock().unwrap().is_empty());
     }
-    let error =
-        build_scalar_array_with_largeint_observation(&fixed(), vec![], &mut ScalarWork::new(None))
-            .unwrap_err();
+    let error = build_scalar_array_with_largeint_observation(
+        &fixed(),
+        None,
+        vec![],
+        &mut ScalarWork::new(None),
+    )
+    .unwrap_err();
     assert!(matches!(error, KernelFailure::InvalidProgram(diagnostic)
         if diagnostic.message() == "observed LARGEINT scalar builder requires evaluation control"));
 }
