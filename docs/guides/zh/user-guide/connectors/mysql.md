@@ -38,7 +38,7 @@ WHERE table_schema = 'sales' AND table_name = 'orders'
 ORDER BY ordinal_position;
 ```
 
-远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。支持对象管理、INSERT、CTAS、TRUNCATE、DELETE、UPDATE 和 MERGE，动态建目录尚未开放。原生过程可以改变远端数据。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
+远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。支持对象管理、INSERT、CTAS、TRUNCATE、DELETE、UPDATE 和 MERGE，动态建目录尚未开放。原生过程可以改变远端数据。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。连接器可连接 MySQL 8 和 9。当前回归使用 MySQL 8.4.13，MySQL 9 未纳入回归。
 
 ## 建表和写入
 

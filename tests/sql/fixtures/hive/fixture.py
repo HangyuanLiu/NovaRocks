@@ -55,8 +55,6 @@ def endpoints(service=None):
     env = os.environ
     if env["NOVA_ENV_OBJECT_STORE_KIND"] != "minio" or env["NOVA_ENV_COMPOSE_PROJECT"] != "nr-fixture-shared":
         raise ValueError("The ordinary Hive fixture requires the shared MinIO deployment")
-    if env["NOVA_ENV_HIVE_COMPOSE_PROJECT"] != "nr-fixture-hms":
-        raise ValueError("Expected the dedicated shared HMS project")
     return {
         "network": env["NOVA_ENV_COMPOSE_NETWORK"],
         "s3": env["NOVAROCKS_SPARK_S3_ENDPOINT"],
@@ -132,7 +130,11 @@ def publish(path, value):
 
 
 def compose(service):
-    key = "NOVA_ENV_HIVE_COMPOSE_" if service == "hms" else "NOVA_ENV_COMPOSE_"
+    if service == "hms":
+        key = "NOVA_ENV_HIVE_COMPOSE_"
+        service = os.environ[key + "SERVICE"]
+    else:
+        key = "NOVA_ENV_COMPOSE_"
     return ["docker", "compose", "--env-file", os.environ[key + "ENV"],
             "-p", os.environ[key + "PROJECT"], "-f", os.environ[key + "FILE"], "exec", "-T", service]
 
@@ -180,7 +182,7 @@ def client_jar(service, source=None):
     # the engine parameter on column statistics requests.
     versions = json.loads((HERE.parents[3] / "docker/fixture-inputs/versions.json").read_text())
     builder = versions["images"]["gradle-builder"]["variants"]["linux/amd64"]["alias"]
-    version = service.version if service else versions["images"]["hive-base"]["version"]
+    version = service.version if service else versions["images"]["hive-base-313"]["version"]
     collect = """
 set -eu
 work=$(mktemp -d)

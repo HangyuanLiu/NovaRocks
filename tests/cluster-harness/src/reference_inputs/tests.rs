@@ -36,22 +36,20 @@ fn mysql_image_resolves_only_the_selected_native_variant() {
     let path = root.path().join("docker/fixture-inputs/versions.json");
     let declared = reference_lock(root.path()).unwrap();
     let platform = host_platform().unwrap();
-    for (line, version) in [(8, "8.4.13.1"), (9, "9.7.4.1")] {
-        let name = format!("mysql-{line}");
-        let mut lock = json!({"schema": 1, "images": {}});
-        lock["images"][&name] = declared["images"][&name].clone();
-        fs::write(&path, lock.to_string()).unwrap();
-        let image = mysql_image(root.path(), line).unwrap();
-        assert_eq!(image.name, name);
-        assert_eq!(image.version, version);
-        assert_eq!(image.platform, platform);
-        assert_eq!(image.alias, format!("novarocks/fixture-mysql:{version}"));
+    let mut lock = json!({"schema": 1, "images": {"mysql-8": declared["images"]["mysql-8"]}});
+    fs::write(&path, lock.to_string()).unwrap();
+    let image = mysql_image(root.path(), 8).unwrap();
+    assert_eq!(image.name, "mysql-8");
+    assert_eq!(image.version, "8.4.13.1");
+    assert_eq!(image.platform, platform);
+    assert_eq!(image.alias, "novarocks/fixture-mysql:8.4.13.1");
 
-        lock["images"][&name]["variants"][platform]["platform"] = json!("linux/other");
-        fs::write(&path, lock.to_string()).unwrap();
-        assert!(mysql_image(root.path(), line).is_err());
-    }
-    assert!(mysql_image(root.path(), 5).is_err());
+    let error = mysql_image(root.path(), 5).unwrap_err();
+    assert!(error.to_string().contains("unsupported MySQL line"));
+    lock["images"]["mysql-8"]["variants"][platform]["platform"] = json!("linux/other");
+    fs::write(&path, lock.to_string()).unwrap();
+    let error = mysql_image(root.path(), 8).unwrap_err();
+    assert!(error.to_string().contains("different platform"));
 }
 
 #[test]

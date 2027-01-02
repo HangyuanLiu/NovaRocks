@@ -110,7 +110,7 @@ def fixture(kind, exclusive, args):
         match('HMS warehouse', env['NOVAROCKS_ICEBERG_HMS_WAREHOUSE'], warehouse)
         match('Hive warehouse', hive['NOVA_HMS_WAREHOUSE'], warehouse.replace('s3://', 's3a://', 1))
         actual = props(defaults)
-        for suffix, expected in {'uri': 'thrift://hms:9083', 'warehouse': warehouse,
+        for suffix, expected in {'uri': env['NOVAROCKS_HIVE_CONTAINER_URI'], 'warehouse': warehouse,
                                  's3.endpoint': env['NOVAROCKS_SPARK_S3_ENDPOINT'],
                                  's3.access-key-id': env[STORE[1]], 's3.secret-access-key': env[STORE[2]]}.items():
             match('HMS ' + suffix, actual['spark.sql.catalog.hms_catalog.' + suffix], expected)

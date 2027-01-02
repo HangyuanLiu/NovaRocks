@@ -21,23 +21,8 @@
 ARG SPARK_BASE
 FROM --platform=linux/amd64 ${SPARK_BASE}
 
-ARG PAIMON_VERSION
-ARG PAIMON_SPARK_ARTIFACT
-ARG PAIMON_SPARK_JAR_SHA1=4a85e61ee8535df9756d2700760cc6d2e232f166
-ARG PAIMON_SPARK_JAR_SIZE
-ARG PAIMON_S3_ARTIFACT=paimon-s3
-ARG PAIMON_S3_JAR_SHA1=1be7c161970d2e909958d7e38679d679779a679b
-ARG PAIMON_S3_JAR_SIZE=31776897
-USER root
-
-COPY artifacts/paimon-spark.jar /opt/spark/jars/paimon-spark.jar
-COPY artifacts/paimon-s3.jar /opt/spark/jars/paimon-s3.jar
-
-RUN set -eux; \
-    test "$(wc -c < /opt/spark/jars/paimon-spark.jar)" -eq "${PAIMON_SPARK_JAR_SIZE}"; \
-    echo "${PAIMON_SPARK_JAR_SHA1}  /opt/spark/jars/paimon-spark.jar" | sha1sum -c -; \
-    test "$(wc -c < /opt/spark/jars/paimon-s3.jar)" -eq "${PAIMON_S3_JAR_SIZE}"; \
-    echo "${PAIMON_S3_JAR_SHA1}  /opt/spark/jars/paimon-s3.jar" | sha1sum -c -; \
-    chmod 0644 /opt/spark/jars/paimon-spark.jar /opt/spark/jars/paimon-s3.jar
+# The provisioner checks the size and digest of both JARs against versions.json
+# when assembling this context, including on a cache hit.
+COPY --chmod=0644 artifacts/paimon-spark.jar artifacts/paimon-s3.jar /opt/spark/jars/
 
 USER spark

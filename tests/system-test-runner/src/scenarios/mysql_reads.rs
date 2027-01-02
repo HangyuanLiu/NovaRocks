@@ -46,15 +46,11 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Reads<const LINE: u8>(Mutex<Option<Fixture>>);
+pub(super) struct Reads(Mutex<Option<Fixture>>);
 
-impl<const LINE: u8> Scenario for Reads<LINE> {
+impl Scenario for Reads {
     fn name(&self) -> &'static str {
-        match LINE {
-            8 => "mysql/reads-8",
-            9 => "mysql/reads-9",
-            _ => unreachable!(),
-        }
+        "mysql/reads-8"
     }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("mysql")
@@ -85,7 +81,6 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         let batch = MySqlBatch::start_with_tls(
             workspace_root()?,
             root,
-            LINE,
             &MySqlTestTls::generate()?,
             deadline
                 .checked_duration_since(Instant::now())
@@ -165,10 +160,7 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
     fn run(&self, cx: &mut ScenarioContext) -> Result<()> {
         let guard = self.0.lock().unwrap();
         let f = guard.as_ref().unwrap();
-        ensure!(
-            cx.handle().be_count() == 3
-                && f.batch.server_version().starts_with(&format!("{LINE}."))
-        );
+        ensure!(cx.handle().be_count() == 3 && f.batch.server_version().starts_with("8."));
         let client = TrinoClient::new(
             cx.trino_port(),
             "reader",

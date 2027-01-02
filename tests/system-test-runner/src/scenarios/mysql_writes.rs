@@ -47,36 +47,19 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Writes<
-    const LINE: u8,
-    const GTID: bool,
-    const DML: bool = false,
-    const LOGINS: bool = false,
->(Mutex<Option<Fixture>>);
+pub(super) struct Writes<const GTID: bool, const DML: bool = false, const LOGINS: bool = false>(
+    Mutex<Option<Fixture>>,
+);
 
-impl<const LINE: u8, const GTID: bool, const DML: bool, const LOGINS: bool> Scenario
-    for Writes<LINE, GTID, DML, LOGINS>
-{
+impl<const GTID: bool, const DML: bool, const LOGINS: bool> Scenario for Writes<GTID, DML, LOGINS> {
     fn name(&self) -> &'static str {
-        if LOGINS {
-            return match (LINE, GTID) {
-                (8, false) => "mysql/credentials-8-off",
-                (8, true) => "mysql/credentials-8-on",
-                (9, false) => "mysql/credentials-9-off",
-                (9, true) => "mysql/credentials-9-on",
-                _ => unreachable!(),
-            };
-        }
-        match (LINE, GTID, DML) {
-            (8, false, false) => "mysql/writes-8-off",
-            (8, false, true) => "mysql/dml-8-off",
-            (8, true, false) => "mysql/writes-8-on",
-            (8, true, true) => "mysql/dml-8-on",
-            (9, false, false) => "mysql/writes-9-off",
-            (9, false, true) => "mysql/dml-9-off",
-            (9, true, false) => "mysql/writes-9-on",
-            (9, true, true) => "mysql/dml-9-on",
-            _ => unreachable!(),
+        match (GTID, DML, LOGINS) {
+            (false, _, true) => "mysql/credentials-8-off",
+            (true, _, true) => "mysql/credentials-8-on",
+            (false, false, false) => "mysql/writes-8-off",
+            (true, false, false) => "mysql/writes-8-on",
+            (false, true, false) => "mysql/dml-8-off",
+            (true, true, false) => "mysql/dml-8-on",
         }
     }
 
@@ -126,7 +109,6 @@ impl<const LINE: u8, const GTID: bool, const DML: bool, const LOGINS: bool> Scen
         let batch = MySqlBatch::start_with_gtid(
             workspace_root()?,
             root,
-            LINE,
             mode,
             deadline
                 .checked_duration_since(Instant::now())
@@ -228,10 +210,7 @@ impl<const LINE: u8, const GTID: bool, const DML: bool, const LOGINS: bool> Scen
     fn run(&self, cx: &mut ScenarioContext) -> Result<()> {
         let guard = self.0.lock().unwrap();
         let f = guard.as_ref().context("missing MySQL batch")?;
-        ensure!(
-            cx.handle().be_count() == 3
-                && f.batch.server_version().starts_with(&format!("{LINE}."))
-        );
+        ensure!(cx.handle().be_count() == 3 && f.batch.server_version().starts_with("8."));
         if LOGINS {
             return f.query_logins(cx);
         }

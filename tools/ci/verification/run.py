@@ -801,6 +801,8 @@ def requirement_checks(requirements, environment, native, run_command=subprocess
     configured={
         'fixture:iceberg-rest':('NOVAROCKS_ICEBERG_REST_URI','NOVA_ENV_REST_ENV_FILE'),
         'fixture:minio':('AWS_S3_ENDPOINT','AWS_S3_ACCESS_KEY_ID','AWS_S3_SECRET_ACCESS_KEY'),
+        'fixture:paimon-managed-minio':('NOVA_PAI2_STORE',),
+        'dataset:paimon-schema':('NOVAROCKS_PAIMON_FIXTURE_MANIFEST',),
         'fixture:iceberg-rest-publication':('UEA7_TEST_CONTROL_URI',),
         'dataset:iceberg-java-oracle':('NOVAROCKS_UEA4G_ORACLE_RECEIPT','NOVAROCKS_UEA4G_ORACLE_OUTPUT'),
     }
@@ -816,7 +818,9 @@ def requirement_checks(requirements, environment, native, run_command=subprocess
             names=configured[requirement]
             missing=[name for name in names if not environment.get(name)]
             for name in names:
-                if name.endswith(('_ENV_FILE','_RECEIPT')) and environment.get(name) and not Path(environment[name]).is_file():
+                file_input = (name.endswith(('_ENV_FILE','_RECEIPT'))
+                              or name in {'NOVA_PAI2_STORE', 'NOVAROCKS_PAIMON_FIXTURE_MANIFEST'})
+                if file_input and environment.get(name) and not Path(environment[name]).is_file():
                     missing.append(name)
             check.update(ok=not missing,missing=sorted(set(missing)),basis='declared effective configuration; native owner validates runtime facts')
         else:

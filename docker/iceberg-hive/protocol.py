@@ -16,7 +16,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Prepare or retire three isolated Hive Metastores on the shared MinIO network."""
+"""Prepare or retire isolated Hive Metastores on the shared MinIO network."""
 
 import argparse
 import json
@@ -31,8 +31,24 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/sql/fixtures/hive"))
 import fixture
 
-VERSIONS = ("3.1.3", "4.0.0", "4.0.1")
+# Design: ADR-0505 (docs/adr/ADR-0505-select-service-versions-by-regression-coverage.md)
+VERSIONS = ("3.1.3", "4.0.1")
 LABEL = "novarocks.hive.protocol"
+
+# Both Hive schemas use a CLOB, which Derby cannot compare for the
+# get_table_names_by_filter predicate. Initialize only the new, empty
+# protocol database with Derby's largest comparable VARCHAR.
+PROTOCOL_INIT = """\
+set -eu
+export HADOOP_CLIENT_OPTS="-Xmx1G $SERVICE_OPTS"
+"$HIVE_HOME/bin/schematool" -dbType derby -initSchema
+"$HIVE_HOME/bin/beeline" -u jdbc:derby:/opt/hive/data/metastore_db -n APP -d org.apache.derby.jdbc.EmbeddedDriver -e '
+ALTER TABLE APP.TABLE_PARAMS DROP COLUMN PARAM_VALUE;
+ALTER TABLE APP.TABLE_PARAMS ADD COLUMN PARAM_VALUE VARCHAR(32672);
+'
+export IS_RESUME=true
+exec /entrypoint.sh
+"""
 
 
 def docker(*args):
@@ -44,7 +60,7 @@ def read(file):
 
 
 def image(version):
-    key = "hive-metastore" + ("" if version == "4.0.0" else "-" + version.replace(".", ""))
+    key = "hive-metastore-" + version.replace(".", "")
     recipes = read(ROOT / "docker/fixture-inputs/versions.json")["derived_images"]
     return recipes[key]["variants"]["linux/amd64"]["alias"]
 
@@ -81,7 +97,7 @@ def start(folder, version, config, *, prepare_tables=True):
         "--network", config["NOVA_HMS_SHARED_NETWORK"], "--label", f"{LABEL}={name}",
         "-p", "127.0.0.1::9083", "-e", "SERVICE_NAME=metastore", "-e", "SERVICE_OPTS=" + options,
         "--mount", f"type=bind,src={config['NOVA_HMS_CONFIG']},dst=/opt/hive/conf/core-site.xml,readonly",
-        image_id,
+        *(("--entrypoint", "/bin/bash", image_id, "-c", PROTOCOL_INIT) if prepare_tables else (image_id,)),
     )
     if container_id(name) != container:
         raise ValueError("HMS container ownership changed")

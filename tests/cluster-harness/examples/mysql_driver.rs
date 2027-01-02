@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Explicit, two-version MySQL compatibility probe. Requires the cached G0 images.
+//! Explicit MySQL compatibility probe. Requires the cached MySQL 8.4 image.
 #[path = "mysql_driver/interrupt.rs"]
 mod interrupt;
 #[path = "mysql_driver/orders.rs"]
@@ -36,17 +36,13 @@ async fn main() -> Result<()> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
-    for line in [8, 9] {
-        let root = tempfile::tempdir()?;
-        let tls = MySqlTestTls::generate()?;
-        let batch =
-            MySqlBatch::start_with_tls(&repo, root.path(), line, &tls, Duration::from_secs(120))?;
-        let result = tokio::time::timeout(Duration::from_secs(120), verify(&batch, &tls)).await;
-        let cleanup = batch.close();
-        cleanup?;
-        result??;
-        println!("MySQL {line} probe passed and batch closed");
-    }
+    let root = tempfile::tempdir()?;
+    let tls = MySqlTestTls::generate()?;
+    let batch = MySqlBatch::start_with_tls(&repo, root.path(), &tls, Duration::from_secs(120))?;
+    let result = tokio::time::timeout(Duration::from_secs(120), verify(&batch, &tls)).await;
+    batch.close()?;
+    result??;
+    println!("MySQL 8 probe passed and batch closed");
     Ok(())
 }
 

@@ -133,6 +133,8 @@ impl Scenario for Discovery {
         fs::write(
             &rules,
             serde_json::to_vec(&json!({
+                "system_information":[{"user":"novarocks-test","allow":["read"]}],
+                "schemas":[],
                 "tables":[
                     {"user":"limited","table":"orders","privileges":["SELECT"],"columns":[{"name":"amount","allow":false}]},
                     {"user":"limited","schema":"sales_.*","privileges":[]},
@@ -185,6 +187,7 @@ impl Scenario for Discovery {
                 let tables = format!("SHOW TABLES FROM {db}");
                 let all = [
                     json!(["flat_orders"]),
+                    json!(["nested_orders"]),
                     json!(["orders"]),
                     json!(["projected_orders"]),
                     json!(["refunds"]),

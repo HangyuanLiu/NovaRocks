@@ -27,8 +27,11 @@ INSERT INTO orders VALUES (1, 10, DATE '2026-12-30'), (3, 50, DATE '2026-12-30')
 CREATE TABLE orders_limit (order_id INT, amount INT, dt DATE) PARTITIONED BY (dt)
 TBLPROPERTIES ('file.format'='parquet', 'write-only'='true',
   'source.split.target-size'='1 mb', 'source.split.open-file-cost'='1 mb');
-INSERT INTO orders_limit VALUES (1,50,DATE '2026-12-30'),(2,NULL,DATE '2026-12-30');
-INSERT INTO orders_limit VALUES (3,10,DATE '2026-12-30'),(4,10,DATE '2026-12-30');
+-- Each insert supplies one two-row file for the limit and residual checks.
+INSERT INTO orders_limit SELECT /*+ COALESCE(1) */ * FROM VALUES
+  (1,50,DATE '2026-12-30'),(2,NULL,DATE '2026-12-30');
+INSERT INTO orders_limit SELECT /*+ COALESCE(1) */ * FROM VALUES
+  (3,10,DATE '2026-12-30'),(4,10,DATE '2026-12-30');
 
 CREATE TABLE orders_wide (order_id INT, payload STRING, dt DATE) PARTITIONED BY (dt)
 TBLPROPERTIES ('file.format'='parquet', 'file.compression'='uncompressed', 'write-only'='true');
@@ -319,6 +322,8 @@ INSERT INTO orders_change VALUES (1,10),(2,10),(3,10);
 CREATE TABLE pk_first (id INT, value STRING)
 TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='first-row','write-only'='true');
 INSERT INTO pk_first VALUES (1,'first');
+-- The first-row reader does not expose the pending level-zero records.
+CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_first', compact_strategy => 'full');
 
 CREATE TABLE pk_partial (id INT, a INT, b INT)
 TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='partial-update','write-only'='true');

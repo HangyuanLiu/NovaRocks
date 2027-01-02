@@ -19,31 +19,31 @@ under the License.
 
 # MySQL 兼容性语料
 
-[套件声明](suite.toml)中的 22 个成员共用 MySQL 8 和 9 两条版本线的答案。下文已实测的参照结果来自 Trino 484 与 MySQL 8.4.13、9.7.4（镜像标签分别为 `8.4.13.1`、`9.7.4.1`）。NovaRocks 的各项能力仍须单独验证。
+[套件声明](suite.toml)中的 22 个成员统一使用 MySQL 8.4.13（镜像标签 `8.4.13.1`），参照引擎为 Trino 484。NovaRocks 的各项能力仍须单独验证。
 
 ## 元数据验收范围
 
 [映射与重置](sql/metadata_mapping.sql)在同一目录预热原始列、打开缺失缓存，依次观察四种解释。仅有超精度小数时，点查要报告没有受支持的列。两端错误分别断言。批量查询仍须保留同库普通列。[命名与权限](sql/metadata_names.sql)让带通配字符的表与相似表同时存在，用仅有一列权限的独立账号列举订单，并核对大小写歧义。[零日期](sql/metadata_zero.sql)检验转换打开后 NovaRocks 公开的可空性。上述答案按定义手算，尚无双端实测结论。
 
-System 的 `mysql/metadata-8` 和 `mysql/metadata-9` 使用各版本已有的本机镜像，分别检查 1FE+3BE 角色清单、独立证书、错误登录和共享静态登录下的 FE 列过滤。两个场景都须显式选择。
+System 的 `mysql/metadata-8` 使用已有的本机镜像，检查 1FE+3BE 角色清单、独立证书、错误登录和共享静态登录下的 FE 列过滤。该场景须显式选择。
 
 ## 当前读取
 
-[读取新提交](sql/current_reads.sql)先读空视图，再分别读两行和三行，覆盖可空值、跨语句提交与自连接。小数和零日期保留 484 的观察结果，各自为 NovaRocks 本地计算列出手算答案。关闭下推时只计行数可逐行读取常量。开启后精确计数可以只返回一行。System 的 `mysql/reads-8` 和 `mysql/reads-9` 观察独立连接、协议签名、单次执行、注释、分批读取和中止。以上显式读取验收尚未运行。
+[读取新提交](sql/current_reads.sql)先读空视图，再分别读两行和三行，覆盖可空值、跨语句提交与自连接。小数和零日期保留 484 的观察结果，各自为 NovaRocks 本地计算列出手算答案。关闭下推时只计行数可逐行读取常量。开启后精确计数可以只返回一行。System 的 `mysql/reads-8` 观察独立连接、协议签名、单次执行、注释、分批读取和中止。以上显式读取验收尚未运行。
 
 ## 下推验收
 
-[下推对照](sql/pushdown.sql)在一张表上成对检查并列排序、空集、单样本、全空列、字符最值和先截断再求和。订单、小数、零日期与 TIME 的 EXPLAIN 和关闭下推步骤开放给两端。已知的 484 结果差异独立保留。两个版本的读取场景从 MySQL 执行日志和慢查询日志分别核对语句和发送行数，元数据场景另验掩码、行过滤和连接。新增断言均待显式运行。
+[下推对照](sql/pushdown.sql)在一张表上成对检查并列排序、空集、单样本、全空列、字符最值和先截断再求和。订单、小数、零日期与 TIME 的 EXPLAIN 和关闭下推步骤开放给两端。已知的 484 结果差异独立保留。读取场景从 MySQL 执行日志和慢查询日志分别核对语句和发送行数，元数据场景另验掩码、行过滤和连接。新增断言均待显式运行。
 
 ## 原生 SQL
 
-[原生过程和查询](sql/native_sql.sql)在同一私库先设置会话变量，再写入包含分号的文本。另一条连接应看到变量为 NULL。独立读回和查询结果必须一致。[跨目录连接](sql/cross_catalog.sql)用 MySQL 聚合客户的订单号，再与 Iceberg 客户分群连接。手算得到客户 7、订单 1 和 2、分群 retail。双版本 System 场景另查实际预备与执行、入口拒绝、回执丢失和目录缓存，均待显式验收。
+[原生过程和查询](sql/native_sql.sql)在同一私库先设置会话变量，再写入包含分号的文本。另一条连接应看到变量为 NULL。独立读回和查询结果必须一致。[跨目录连接](sql/cross_catalog.sql)用 MySQL 聚合客户的订单号，再与 Iceberg 客户分群连接。手算得到客户 7、订单 1 和 2、分群 retail。System 场景另查实际预备与执行、入口拒绝、回执丢失和目录缓存，均待显式验收。
 
 ## 对象变更与写入
 
-[DDL](sql/ddl.sql)在本端私库中验证只有视图的库也不能直接删除。级联删除后重建同名库，核对复合主键顺序、注释、列位置、表和列改名以及最终删除。[暂存写入](sql/staged_writes.sql)把内部标识与业务列同名、尾批、默认值、显式 NULL、空源和重复行放在同一私库中。隔离读回必须看到前三行的 note 为 7，第四行为 NULL，复制后相同的 1.50 有两份。跨目录用例还把 MySQL 汇总写入 Iceberg，再把客户号加 100 写回 MySQL。新增断言待双版本实测。
+[DDL](sql/ddl.sql)在本端私库中验证只有视图的库也不能直接删除。级联删除后重建同名库，核对复合主键顺序、注释、列位置、表和列改名以及最终删除。[暂存写入](sql/staged_writes.sql)把内部标识与业务列同名、尾批、默认值、显式 NULL、空源和重复行放在同一私库中。隔离读回必须看到前三行的 note 为 7，第四行为 NULL，复制后相同的 1.50 有两份。跨目录用例还把 MySQL 汇总写入 Iceberg，再把客户号加 100 写回 MySQL。新增断言待实测。
 
-System 的 `mysql/writes-8-off`、`mysql/writes-8-on`、`mysql/writes-9-off` 和 `mysql/writes-9-on` 均须显式选择。每个场景启动一台独立 MySQL 和真实 1FE+3BE。在目标库中，原生连接用同种复制方式建对照表并实测自动编号、省略列和显式 NULL。场景保存实际 GTID、SQL 模式及暂存定义，分别核对原生预备、写入和最终导入。出现前置拒绝时，不能据此推断成功导入的默认值。
+System 的 `mysql/writes-8-off` 和 `mysql/writes-8-on` 均须显式选择。每个场景启动一台独立 MySQL 和真实 1FE+3BE。在目标库中，原生连接用同种复制方式建对照表并实测自动编号、省略列和显式 NULL。场景保存实际 GTID、SQL 模式及暂存定义，分别核对原生预备、写入和最终导入。出现前置拒绝时，不能据此推断成功导入的默认值。
 
 另一个会话会在 CTAS 目标仍为空时写入 (99, 1)，再用独立连接确认已提交。取消原 CTAS 后，有 DROP 权限的账号应删除表和这行数据。无 DROP 权限时须分别观察到暂存表和正式表删除被拒，且已提交的行仍在。回环代理在指定命令执行后丢弃成功响应，用实际表和记录判断影响。没有观察到预期响应时，该项验证失败。场景结束时销毁整个实例和匿名卷。
 
@@ -53,31 +53,28 @@ System 的 `mysql/writes-8-off`、`mysql/writes-8-on`、`mysql/writes-9-off` 和
 
 [合并动作](sql/merge_actions.sql)逐一切换两个非事务选项，检查同一目标落入不同子句、同一子句重复匹配和没有选中动作时的重复匹配。普通 INSERT 省略 note 的预期为 7。MERGE 规划整行时看不到远端默认值，因而推断省略 note 会发送 NULL。写入两项逻辑动作时，即使最终只导入一行，计数仍为 2。[跨目录用例](sql/cross_catalog.sql)用 Iceberg 增量更新门店 1 的客户 17 并插入客户 23。门店 2 的客户 17 仍有五笔订单。
 
-System 的 `mysql/dml-8-off`、`mysql/dml-8-on`、`mysql/dml-9-off` 和 `mysql/dml-9-on` 分别用独立实例检查命令次数、权限、行过滤、列掩码、原始小数键、GTID 复制方式和改名竞争。另一会话核对早期可见的行、同批重复键与回滚、后续批次失答、取消、写入进程退出和导入冲突。故障场景只允许一个写入端，以本次操作的写入端打开计数增量确定目标进程。失败后以独立读回判断真实效果，已提交和待确认的动作不能由成功回执缺失推断。以上 SQL 与 System 新增断言尚未实跑，所列值和分支均待双版本验证。
+System 的 `mysql/dml-8-off` 和 `mysql/dml-8-on` 分别用独立实例检查命令次数、权限、行过滤、列掩码、原始小数键、GTID 复制方式和改名竞争。另一会话核对早期可见的行、同批重复键与回滚、后续批次失答、取消、写入进程退出和导入冲突。故障场景只允许一个写入端，以本次操作的写入端打开计数增量确定目标进程。失败后以独立读回判断真实效果，已提交和待确认的动作不能由成功回执缺失推断。以上 SQL 与 System 新增断言尚未实跑，所列值和分支均待验证。
 
 ## 选择与复验
 
-按 [SQL runner 说明](../../README.md)取得 `sql_runner` 路径。列举成员不启动服务。实际验证须事先供给选定版本和 Trino 484 的镜像，保留各次运行独立的结果文件。以下示例使用 Bash。
+按 [SQL runner 说明](../../README.md)取得 `sql_runner` 路径。列举成员不启动服务。实际验证须事先供给 MySQL 8.4和 Trino 484 的镜像，保留各次运行独立的结果文件。以下示例使用 Bash。
 
 ```bash
 "$sql_runner" --feature mysql --engine trino --list-declarations
 
 attempt="$(mktemp -d)"
 : > "$attempt/empty.toml"
-for line in 8 9; do
-  args=(--mode verify --engine trino --mysql-version "$line"
-        --suite mysql --include-explicit --skip cross_catalog
-        --config "$attempt/empty.toml")
-  "$sql_runner" "${args[@]}" --check-run-inputs || break
-  "$sql_runner" "${args[@]}" --results-file "$attempt/mysql-$line.jsonl" || break
-done
+args=(--mode verify --engine trino --suite mysql --include-explicit
+      --skip cross_catalog --config "$attempt/empty.toml")
+"$sql_runner" "${args[@]}" --check-run-inputs &&
+  "$sql_runner" "${args[@]}" --results-file "$attempt/mysql.jsonl"
 ```
 
 单例可将套件选择替换为 `--member sql-case:mysql/orders`。单独选 `cross_catalog` 时使用包含 Iceberg REST 的配置。该例把 `${case_db}` 绑定在 `ice_rest` 上，建一行客户 7，再与同一 Trino 实例中的 MySQL 订单相连。只有订单 1、2 匹配。
 
 每批载入一次 [shop.sql](shop.sql)。用例的 `prepare` 在本端私库中造数，`read` 每次另开观察连接，按列名、列序和字符串逐行核对。引擎语句以 `${mysql_db}` 引用私库。写入或拒绝之后，先看独立观察连接读到的行，再判断远端效果。整批退出时回收实例和数据。
 
-录制一次只选一条版本线与一个结果目录。原生预期、错误和更新计数写在 SQL 里，录制不会改写。只有错误断言的 `decimal_rounding` 没有行答案文件，须在 verify 核对。
+每次录制使用独立结果目录。原生预期、错误和更新计数写在 SQL 里，录制不会改写。只有错误断言的 `decimal_rounding` 没有行答案文件，须在 verify 核对。
 
 ## 独立预期与实测诊断
 

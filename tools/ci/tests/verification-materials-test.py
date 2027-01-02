@@ -26,7 +26,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.compose import compose
 from verification import run
-from verification.materials import (MaterialError, read_json, read_rust, read_sql,
+from verification.materials import (MaterialError, _sql_functional_batches, read_json, read_rust, read_sql,
                                     read_invocation, sql_obligation,
                                     system_cleanup, sql_cleanup, read_monitor_cleanup)
 from verification.model import Attempt, Scope, UnitKey
@@ -94,6 +94,38 @@ class Materials(unittest.TestCase):
         self.assertEqual(failed.detail['failure_sources'], ['assertion', 'cleanup', 'service'])
         self.assertEqual((failed.cleanup, failed.applicability), ('violation', 'diagnostic'))
         self.assertEqual((passed.cleanup, passed.applicability), ('ok', 'canonical'))
+
+    def test_functional_sql_binds_storage_only_for_rest_members(self):
+        units = ['sql-case:mysql/orders', 'sql-case:mysql/cross_catalog']
+        requirements, batches, records = [], [], []
+        for index, unit in enumerate(units, 1):
+            case = unit.split('/')[1]
+            fixture = 'mysql-8' if index == 1 else 'shared-rest+mysql-8'
+            requirements.append(dict(suite='mysql', cases=[case], profile='fault-scenario',
+                                     fixture=fixture, fixture_by_storage={} if index == 1
+                                     else {'minio': fixture}))
+            batch = dict(index=index, members=[unit], profile='fault-scenario',
+                         fixture=fixture, storage=None if index == 1 else 'minio')
+            batches.append(batch)
+            records.extend([dict(kind='batch_start', planned=batch),
+                            dict(kind='selection', batch=index,
+                                 suites=[dict(suite='mysql', cases=[dict(case=case)])]),
+                            dict(kind='case', batch=index, suite='mysql', case=case),
+                            dict(kind='batch_end', index=index, exit_code=0)])
+
+        def matches():
+            return _sql_functional_batches(dict(selection=dict(storage='minio', batches=batches)),
+                                           records, dict(units=units, batch_requirements=requirements))
+
+        self.assertTrue(matches())
+        batches[0]['storage'] = 'minio'
+        self.assertFalse(matches())
+        batches[0]['storage'] = None
+        batches[1]['storage'] = None
+        self.assertFalse(matches())
+        batches[1]['storage'] = 'minio'
+        records[2]['batch'] = 2
+        self.assertFalse(matches())
 
     def test_functional_sql_requires_matching_batches_and_public_exit(self):
         identity = dict(run_id='now', attempt_id='now', invocation_id='one')

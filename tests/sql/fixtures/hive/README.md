@@ -28,7 +28,7 @@ under the License.
 ## 准备与使用
 
 先按 [SQL 测试说明](../../README.md) 取得同一版本的 `sql_runner`。用
-`image:trino` 供给本机平台的 484 镜像。HMS 4.0.0 镜像内只有 JRE 8，准备者使用 REST-MV 已供给的
+`image:trino` 供给本机平台的 484 镜像。共享项目使用 HMS 3.1.3。准备者使用 REST-MV 已供给的
 `image:gradle-builder`（linux/amd64，JDK 17），从原 HMS 容器提取客户端依赖，
 离线编译 Java 8 管理端。加载本工作树生成的两份环境，
 保留 `NOVAROCKS_SQL_TEST_CONFIG` 中指向共享环境文件的 `env.spark_env_file`。
@@ -36,7 +36,7 @@ under the License.
 
 ```bash
 source docker/iceberg-rest/runtime/local/env.sh
-source docker/iceberg-hive/runtime/local/env.sh
+source "${hms_dir:-docker/iceberg-hive/runtime/local}/env.sh"
 mkdir -p logs
 attempt=$(mktemp -d "$PWD/logs/hive.XXXXXXXX")
 producer=tests/sql/fixtures/hive/fixture.py

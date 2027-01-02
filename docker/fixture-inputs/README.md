@@ -32,7 +32,7 @@ docker/fixture-inputs/provision.sh --consumer iceberg-rest --platform linux/amd6
 docker/fixture-inputs/provision.sh --consumer iceberg-rest-oss --platform linux/amd64
 # Only object storage or HMS inputs.
 docker/fixture-inputs/provision.sh --consumer object-store --platform linux/amd64
-docker/fixture-inputs/provision.sh --consumer derived:hive-metastore --platform linux/amd64
+docker/fixture-inputs/provision.sh --consumer derived:hive-metastore-313 --platform linux/amd64
 ```
 
 `--without-spark` 让 Iceberg REST 的 consumer 跳过 Spark 镜像，供默认回归使用。省略 platform 时按本机平台选择 recipe，不额外核对全机 daemon/platform 环境。Iceberg recipe 声明 `linux/amd64` 和 `linux/arm64`；Paimon writer 和 HMS 只声明 amd64，不自动仿真。Paimon 产品读取仍暂停，迁移工具接口不恢复测试能力。默认 consumer 不保证适合所有平台，应明确选择所需闭包。
@@ -43,11 +43,10 @@ docker/fixture-inputs/provision.sh --consumer derived:hive-metastore --platform 
 
 ### MySQL 参照环境
 
-[SQL 兼容性用例](../../tests/sql/correctness/mysql/README.md)按 `--mysql-version` 选择 `images.mysql-8` 或 `images.mysql-9`，分别支持 Linux amd64、arm64。按需供给下列独立目标。只跑一条线时只需对应的 MySQL 和自启 Trino 所用镜像。
+[SQL 兼容性用例](../../tests/sql/correctness/mysql/README.md)使用 `images.mysql-8`，支持 Linux amd64、arm64。运行 Trino 对照时一并供给 Trino。
 
 ```bash
 docker/fixture-inputs/provision.sh --consumer image:mysql-8
-docker/fixture-inputs/provision.sh --consumer image:mysql-9
 docker/fixture-inputs/provision.sh --consumer image:trino
 ```
 

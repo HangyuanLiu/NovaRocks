@@ -81,16 +81,17 @@ else: sys.exit(13)
 
     def test_mysql_lines_select_one_native_image_without_other_inputs(self):
         for platform in ("linux/amd64", "linux/arm64"):
-            for name, tag in (("mysql-8", "8.4.13.1"), ("mysql-9", "9.7.4.1")):
-                with self.subTest(platform=platform, name=name):
-                    recipe = inputs.load_inputs(ROOT / "versions.json", platform=platform,
-                                                consumer=f"image:{name}")
-                    self.assertEqual(recipe["images"], {
-                        name: {"source": "mysql", "version": tag, "platform": platform,
-                               "alias": f"novarocks/fixture-mysql:{tag}"}
-                    })
-                    for kind in ("artifacts", "derived_images", "python_environments"):
-                        self.assertEqual(recipe[kind], {})
+            with self.subTest(platform=platform):
+                recipe = inputs.load_inputs(ROOT / "versions.json", platform=platform,
+                                            consumer="image:mysql-8")
+                self.assertEqual(recipe["images"], {
+                    "mysql-8": {"source": "mysql", "version": "8.4.13.1", "platform": platform,
+                                "alias": "novarocks/fixture-mysql:8.4.13.1"}
+                })
+                for kind in ("artifacts", "derived_images", "python_environments"):
+                    self.assertEqual(recipe[kind], {})
+        with self.assertRaisesRegex(inputs.FixtureInputError, "fixture consumer input is missing"):
+            inputs.load_inputs(ROOT / "versions.json", platform="linux/amd64", consumer="image:mysql-5")
 
     def test_aws_emulator_requires_an_explicit_local_image(self):
         for arch in ("amd64", "arm64"):

@@ -163,8 +163,10 @@ class FixtureContractTest(unittest.TestCase):
         self.assertEqual(versions["PAIMON_SPARK_JAR_SIZE"], "41895267")
         self.assertEqual(versions["PAIMON_S3_JAR_SIZE"], "31776897")
         dockerfile = (ROOT / "Dockerfile").read_text()
-        self.assertIn("COPY artifacts/paimon-spark.jar", dockerfile)
-        self.assertIn("COPY artifacts/paimon-s3.jar", dockerfile)
+        sources = {arg for line in dockerfile.splitlines() if line.startswith("COPY ")
+                   for arg in line.split()[1:-1] if not arg.startswith("--")}
+        self.assertIn("artifacts/paimon-spark.jar", sources)
+        self.assertIn("artifacts/paimon-s3.jar", sources)
         self.assertNotIn("ADD http", dockerfile)
         self.assertNotIn("MAVEN_REPOSITORY", dockerfile)
 
@@ -307,6 +309,17 @@ class FixtureContractTest(unittest.TestCase):
             with self.assertRaises(fixture.FixtureError):
                 fixture.check_changes("s2", bad, old, active)
 
+    def test_duplicate_order_uses_active_files_in_the_logical_partition(self):
+        files = {
+            "a": {"partition": "{2026-12-30}", "file_path": "dt=20817/a"},
+            "b": {"partition": "{2026-12-30}", "file_path": "dt=20817/b"},
+            "c": {"partition": "{2026-12-31}", "file_path": "dt=20818/c"},
+        }
+        fixture.check_order_copies(files, {"a": 1, "b": 1, "c": 0})
+        for copies in ({"a": 2}, {"a": 1, "c": 1}, {"a": 1, "old": 1}):
+            with self.assertRaisesRegex(fixture.FixtureError, "duplicate order"):
+                fixture.check_order_copies(files, copies)
+
     def test_lower_sequence_and_compaction_need_new_files(self):
         rows = {"old": [(10, "early-higher")], "late": [(9, "late-lower")]}
         fixture.check_sequence("s2", rows, rows, {"old"})
@@ -373,6 +386,19 @@ class FixtureContractTest(unittest.TestCase):
             (output / "leak.txt").write_text("test-secret")
             with self.assertRaises(fixture.FixtureError):
                 fixture.assert_artifacts_secret_free(output, runtime)
+
+    def test_inventory_retains_empty_s3a_directory_markers(self) -> None:
+        runtime = self.runtime(Path("/tmp"))
+        warehouse = fixture.make_scope("unit-run", "test-env", "a" * 64).warehouse_uri
+        marker = {"type": "folder", "key": "default.db/", "size": 0, "etag": "empty"}
+        with mock.patch.object(fixture, "compose_mc", return_value=json.dumps(marker)):
+            self.assertEqual(fixture.collect_objects(runtime, warehouse),
+                             [{"key": "default.db/", "size": 0, "etag": "empty"}])
+        for invalid in ({"key": "dir//"}, {"key": "dir/../"}, {"size": 1}, {"etag": ""}):
+            with self.subTest(invalid=invalid), mock.patch.object(
+                fixture, "compose_mc", return_value=json.dumps(marker | invalid)
+            ), self.assertRaises(fixture.FixtureError):
+                fixture.collect_objects(runtime, warehouse)
 
     def test_remote_inventory_requires_exact_key_size_and_etag(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

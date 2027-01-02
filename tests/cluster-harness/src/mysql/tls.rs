@@ -80,22 +80,20 @@ impl MySqlBatch {
     pub fn start_with_tls(
         repo: &Path,
         root: &Path,
-        line: u8,
         tls: &MySqlTestTls,
         timeout: Duration,
     ) -> Result<Self> {
-        Self::start_fixture(repo, root, line, Some(tls), GtidMode::Off, timeout)
+        Self::start_fixture(repo, root, Some(tls), GtidMode::Off, timeout)
     }
 
     pub fn start_with_gtid(
         repo: &Path,
         root: &Path,
-        line: u8,
         mode: GtidMode,
         timeout: Duration,
     ) -> Result<Self> {
         let deadline = Instant::now() + timeout;
-        let mut batch = Self::start_fixture(repo, root, line, None, mode, timeout)?;
+        let mut batch = Self::start_fixture(repo, root, None, mode, timeout)?;
         // Observation and concurrent fixture writes share the scenario
         // deadline. Resource teardown has its own independent command budget.
         batch.client.run =
@@ -106,12 +104,11 @@ impl MySqlBatch {
     fn start_fixture(
         repo: &Path,
         root: &Path,
-        line: u8,
         tls: Option<&MySqlTestTls>,
         mode: GtidMode,
         timeout: Duration,
     ) -> Result<Self> {
-        let image = crate::reference_inputs::mysql_image(repo, line)?;
+        let image = crate::reference_inputs::mysql_image(repo, 8)?;
         let resources = Resources::new(
             root,
             timeout,

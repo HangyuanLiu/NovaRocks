@@ -276,12 +276,12 @@ def _sql_functional_batches(run, records, invocation):
     selection = run.get("selection", {})
     storage = selection.get("storage")
     expected = {}
-    storage_bound = False
+    expected_storage = {}
     for row in invocation["batch_requirements"]:
         label = row["fixture"]
-        if "fixture_by_storage" in row:
-            storage_bound = True
-            label = row["fixture_by_storage"].get(storage)
+        choices = row.get("fixture_by_storage")
+        if choices:
+            label = choices.get(storage)
             if label is None:
                 return False
         for case in row["cases"]:
@@ -289,23 +289,26 @@ def _sql_functional_batches(run, records, invocation):
             if member in expected:
                 return False
             expected[member] = (row["profile"], label)
+            if choices is not None:
+                # Only REST consumers bind the invocation's object store.
+                expected_storage[member] = storage if choices else None
     batches = selection.get("batches", [])
     actual = {}
     membership = {}
     for batch in batches:
-        if storage_bound and batch.get("storage") != storage:
-            return False
         for member in batch["members"]:
+            if member in expected_storage and batch.get("storage") != expected_storage[member]:
+                return False
             if member in actual:
                 return False
             actual[member] = (batch["profile"], batch["fixture"])
-            if storage_bound:
+            if expected_storage:
                 membership[member] = batch.get("index")
                 if type(membership[member]) is not int or membership[member] < 1:
                     return False
     if actual != expected or set(actual) != set(invocation["units"]):
         return False
-    if storage_bound:
+    if expected_storage:
         observed = {}
         selected = {}
         for record in records:

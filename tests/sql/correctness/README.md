@@ -112,7 +112,7 @@ a real writer/manifest closure on 1FE+3BE.
 
 The runner selects Iceberg REST fixtures from suite and case catalog
 declarations. Prepare the shared project using the [fixture guide](../../../docker/iceberg-rest/README.md).
-`iceberg-hms` also needs `docker/iceberg-hive/up.sh`. Suites with their own
+`iceberg-hms` also needs [a running Hive Metastore](../../../docker/iceberg-hive/README.md). Suites with their own
 `README.md` document their remaining prerequisites.
 
 这里的 suite 分类不授予产品控制。授权只来自 merge/过滤后的有限步骤：正常 SQL 继续普通产物，内部观察/故障步骤缺能力必须失败，不能省略断言或按整个 MV suite 发 wipe 权。旧 env、`fault-scenario`/`performance` 名称及普通裸测试 CALL 不授予权限。非破坏观察与 wipe 各自独立，未知 `test-capability:` 标签明确拒绝。

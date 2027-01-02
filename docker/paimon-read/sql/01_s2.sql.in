@@ -53,6 +53,7 @@ DELETE FROM pk_no_stats WHERE id = 2;
 INSERT INTO orders_change VALUES (1,50);
 DELETE FROM orders_change WHERE id=2;
 INSERT INTO pk_first VALUES (1,'later'),(2,'second');
+CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_first', compact_strategy => 'full');
 INSERT INTO pk_partial VALUES (1,NULL,22);
 INSERT INTO unsupported_aggregation VALUES (1,2);
 INSERT INTO unsupported_dv VALUES (1,'new'),(2,'dv2');

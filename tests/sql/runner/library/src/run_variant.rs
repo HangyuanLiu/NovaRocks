@@ -32,7 +32,7 @@ pub(crate) enum RestFixture {
 pub(crate) struct FixtureVariant {
     pub rest: RestFixture,
     pub storage: Option<FixtureStorageKind>,
-    pub mysql: Option<u8>,
+    pub mysql: bool,
     pub hive_iceberg: Option<crate::hive_input::Mixed>,
     pub hive: bool,
     pub prepared_dataset: Option<PreparedDatasetRequirement>,
@@ -60,7 +60,7 @@ impl FixtureVariant {
         Ok(Self {
             rest,
             storage,
-            mysql: None,
+            mysql: requirements.requires_mysql(),
             hive_iceberg: requirements.conditions.hive_iceberg,
             hive: requirements.conditions.hive_prepared_input == Some(true),
             prepared_dataset: requirements.conditions.prepared_dataset.clone(),
@@ -94,11 +94,11 @@ impl FixtureVariant {
                 Some(crate::hive_input::Mixed::Both) => "hive-both",
             });
         }
-        if let Some(line) = self.mysql {
+        if self.mysql {
             if !label.is_empty() {
                 label.push('+');
             }
-            label.push_str(&format!("mysql-{line}"));
+            label.push_str(&format!("mysql-{}", crate::mysql::LINE));
         } else if label.is_empty() {
             label.push_str("mysql");
         }
@@ -123,21 +123,6 @@ pub(crate) struct RunVariant {
 }
 
 impl RunVariant {
-    pub(crate) fn expand(self, req: &CaseRequirements, lines: &[u8]) -> Vec<Self> {
-        if !req.requires_mysql() {
-            return vec![self];
-        }
-        req.mysql_versions()
-            .iter()
-            .filter(|line| lines.is_empty() || lines.contains(line))
-            .map(|&line| {
-                let mut variant = self.clone();
-                variant.fixture.mysql = Some(line);
-                variant
-            })
-            .collect()
-    }
-
     pub(crate) fn bind(
         requirements: &CaseRequirements,
         storage: impl Into<Option<FixtureStorageKind>>,
@@ -168,13 +153,9 @@ pub(crate) fn default_profile(requirements: &CaseRequirements) -> LaunchProfile 
 }
 
 pub(crate) fn offline_fixture_label(requirements: &CaseRequirements) -> String {
-    let mut label = FixtureVariant::bind(requirements, Some(FixtureStorageKind::Minio))
+    FixtureVariant::bind(requirements, Some(FixtureStorageKind::Minio))
         .expect("all declared SQL fixture variants support MinIO")
-        .label();
-    if requirements.requires_mysql() && requirements.requires_rest() {
-        label.push_str("+mysql");
-    }
-    label
+        .label()
 }
 
 pub(crate) fn fixture_by_storage(
@@ -191,7 +172,7 @@ pub(crate) fn fixture_by_storage(
     .filter_map(|(label, storage)| {
         FixtureVariant::bind(requirements, Some(storage))
             .ok()
-            .map(|_| (label, offline_fixture_label(requirements)))
+            .map(|fixture| (label, fixture.label()))
     })
     .collect()
 }

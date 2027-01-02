@@ -28,7 +28,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(crate) const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 120;
-const MYSQL_VERSIONS: &[u8] = &[8, 9];
 
 /// Inherit the permitted engines and their reason as one condition.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -82,10 +81,6 @@ pub struct CaseConditions {
     pub catalogs: Option<Vec<CatalogPurpose>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) engine_scope: Option<EngineScope>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mysql_versions: Option<Vec<u8>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mysql_version_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest_isolation: Option<RestIsolation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,8 +200,6 @@ impl CaseConditions {
             runner_cross_process,
             catalogs,
             engine_scope,
-            mysql_versions,
-            mysql_version_reason,
             rest_isolation,
             prepared_dataset,
             case_input,
@@ -260,17 +253,6 @@ impl CaseRequirements {
             || self.publication_proxy
             || self.mv_hook
             || self.orphan_fixture
-    }
-
-    pub(crate) fn mysql_versions(&self) -> &[u8] {
-        if self.requires_mysql() {
-            self.conditions
-                .mysql_versions
-                .as_deref()
-                .unwrap_or(MYSQL_VERSIONS)
-        } else {
-            &[]
-        }
     }
 
     pub(crate) fn validate_declarations(&self) -> Result<()> {
@@ -335,29 +317,6 @@ impl CaseRequirements {
         );
         if let Some(scope) = &c.engine_scope {
             scope.validate()?;
-        }
-        if let Some(versions) = &c.mysql_versions {
-            ensure!(
-                self.requires_mysql(),
-                "mysql_versions requires a MySQL catalog"
-            );
-            ensure!(
-                !versions.is_empty()
-                    && versions.iter().all(|v| MYSQL_VERSIONS.contains(v))
-                    && versions.iter().collect::<BTreeSet<_>>().len() == versions.len(),
-                "mysql_versions requires distinct versions from {MYSQL_VERSIONS:?}"
-            );
-            ensure!(
-                c.mysql_version_reason
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty()),
-                "mysql_versions requires a nonempty mysql_version_reason"
-            );
-        } else {
-            ensure!(
-                c.mysql_version_reason.is_none(),
-                "mysql_version_reason requires mysql_versions"
-            );
         }
         if let Some(SequentialReason::Cluster { detail }) = &c.sequential_reason {
             ensure!(

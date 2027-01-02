@@ -73,6 +73,22 @@ def invocation(attempt, name, kind, **details):
 
 
 class Run(unittest.TestCase):
+    def test_paimon_split_requires_publication_in_addition_to_the_private_store(self):
+        requirements = ['fixture:paimon-managed-minio', 'dataset:paimon-schema']
+        store, manifest = self.base/'roles.json', self.base/'manifest.json'
+        env = {'NOVA_PAI2_STORE': str(store)}
+        probe = mock.Mock(side_effect=AssertionError('native tests own fixture validation'))
+        def ready():
+            return [check['ok'] for check in run.requirement_checks(requirements,env,self.native,probe)]
+        self.assertEqual(ready(), [False, False])
+        store.touch()
+        self.assertEqual(ready(), [True, False])
+        env['NOVAROCKS_PAIMON_FIXTURE_MANIFEST'] = str(manifest)
+        self.assertEqual(ready(), [True, False])
+        manifest.touch()
+        self.assertEqual(ready(), [True, True])
+        probe.assert_not_called()
+
     def test_java_and_docker_are_deferred_while_binary_path_is_checked(self):
         probe=mock.Mock(side_effect=AssertionError('must execute the selected owner without a preflight'))
         requirements=['toolchain:java','fixture:docker','binary:novarocks']

@@ -5,6 +5,10 @@ domain: [provider-spi]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0505
+    link: "ADR-0505-select-service-versions-by-regression-coverage.md"
+    scope: "HMS protocol regression versions only."
 date: 2026-12-31
 provenance:
   - "discussion: 2026-12-31 Hive and Iceberg metastore reads"

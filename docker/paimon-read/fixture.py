@@ -617,6 +617,14 @@ def check_sequence(stage, active, rows, previous):
         raise FixtureError("lower sequence already present in s1")
 
 
+def check_order_copies(files, copies):
+    # Paimon can encode dates as epoch days in paths. Use the logical partition.
+    counts = [copies[name] for name, row in files.items()
+              if row["partition"] == "{2026-12-30}" and copies.get(name)]
+    if counts != [1, 1]:
+        raise FixtureError("duplicate order must occur once in each of two files")
+
+
 def validate_layout(output_dir, stage, markers, formats):
     pos = stage_number(stage)
     previous = read_json(output_dir / "stages" / f"{STAGES[pos-1]}.json") if pos else None
@@ -682,9 +690,7 @@ def validate_layout(output_dir, stage, markers, formats):
     if len({f["partition"] for f in wide.values()}) != 2 or not all(
             formats["wide_chunks"].get(name) for name in wide):
         raise FixtureError("orders_wide requires two partitions and separate payload chunks")
-    orders = file_map(markers, "orders")
-    if sum(formats["order_copies"].get(name, 0) == 1 for name in orders) != 2:
-        raise FixtureError("duplicate order must occur once in each of two files")
+    check_order_copies(file_map(markers, "orders"), formats["order_copies"])
     shards = {row["partition"] for row in detail_by_table(markers, "file", "split_scale")}
     if len(shards) != 32:
         raise FixtureError("split_scale needs 32 physical partitions")
@@ -946,7 +952,12 @@ set -eu
             relative_key = key
         else:
             raise FixtureError(f"mc returned an object outside the fixture prefix: {key}")
-        if (any(part in ("", ".", "..") for part in relative_key.split("/"))
+        # S3A creates a zero-byte key for an empty database directory. Keep
+        # its trailing slash and ETag in the inventory used to approve cleanup.
+        path = relative_key
+        if record.get("type") == "folder" and record.get("size") == 0:
+            path = path.removesuffix("/")
+        if (any(part in ("", ".", "..") for part in path.split("/"))
                 or relative_key in seen or not isinstance(record.get("etag"), str)
                 or not record["etag"] or type(record.get("size")) is not int or record["size"] < 0):
             raise FixtureError("invalid key, size or ETag in remote inventory")
@@ -1085,7 +1096,7 @@ def inspect_object_formats(
             try:
                 data = parquet.ParquetFile(io.BytesIO(content))
                 metadata = data.metadata
-                if table == "orders" and "/dt=2026-12-30/" in key:
+                if table == "orders":
                     order_copies[basename] = sum(
                         row == {"id": 1, "amount": 10}
                         for row in data.read(columns=["id", "amount"]).to_pylist()

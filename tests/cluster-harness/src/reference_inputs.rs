@@ -271,8 +271,9 @@ pub struct MySqlImageRef {
     pub platform: String,
 }
 
+// Design: ADR-0505 (docs/adr/ADR-0505-select-service-versions-by-regression-coverage.md)
 pub fn mysql_image(repo_root: &Path, line: u8) -> Result<MySqlImageRef> {
-    ensure!(matches!(line, 8 | 9), "unsupported MySQL line {line}");
+    ensure!(line == 8, "unsupported MySQL line {line}");
     let lock = reference_lock(repo_root)?;
     let name = format!("mysql-{line}");
     check_image_recipe(&lock, &name)?;

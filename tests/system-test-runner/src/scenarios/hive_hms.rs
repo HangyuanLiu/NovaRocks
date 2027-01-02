@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs};
 
 const INPUT: ScenarioEnv = ScenarioEnv::required_file(
-    "NOVA_HIVE_PREPARED_INPUT",
+    "NOVA_HIVE_CATALOGS_INPUT",
     "Isolated HMS interoperability matrix from protocol.py",
 );
 pub(super) const REMOVED: &str = "2026-01-02";
@@ -59,14 +59,15 @@ pub(super) fn declaration(file: &str) -> ScenarioDeclaration {
 pub(super) fn bind_matrix(
     inspect: &mut dyn FnMut(&str) -> Result<(String, String)>,
 ) -> Result<(Vec<Service>, Value)> {
+    const VERSIONS: [&str; 2] = ["3.1.3", "4.0.1"];
     let mut matrix: Matrix = serde_json::from_slice(&fs::read(INPUT.read()?)?)?;
     ensure!(
-        matrix.version == 1 && matrix.services.len() == 3,
+        matrix.version == 1 && matrix.services.len() == VERSIONS.len(),
         "expected the complete HMS matrix"
     );
     let mut entries = Vec::new();
     let (mut ports, mut runs, mut containers) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    for (service, version) in matrix.services.iter_mut().zip(["3.1.3", "4.0.0", "4.0.1"]) {
+    for (service, version) in matrix.services.iter_mut().zip(VERSIONS) {
         ensure!(
             service.version == version && service.removed == REMOVED,
             "expected HMS {version} with a deleted partition"

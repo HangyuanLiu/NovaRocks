@@ -42,6 +42,8 @@ def load_module(name, path):
 
 config = load_module("hms_config", HMS / "generate-config.py")
 fixture = load_module("hms_fixture", ROOT / "tests/sql/fixtures/iceberg-hms/fixture.py")
+hive = load_module("ordinary_hive", ROOT / "tests/sql/fixtures/hive/fixture.py")
+env_values = load_module("hms_env", ROOT / "docker/iceberg-rest/trino_fixture.py").env_values
 
 SHARED_ENV = {
     "NOVA_ENV_OBJECT_STORE_KIND": "minio",
@@ -63,6 +65,7 @@ class HiveFixtureTest(unittest.TestCase):
             config.generate(output, image)
             compose_env = (output / "compose.env").read_text()
             self.assertIn(f'HMS_IMAGE="{image}"', compose_env)
+            self.assertIn('NOVA_ENV_HMS_PORT="28005"', compose_env)
             self.assertIn('NOVA_HMS_SHARED_NETWORK="nr-fixture-shared_iceberg_net"', compose_env)
             self.assertIn('NOVA_HMS_WAREHOUSE="s3a://warehouse/shared/rest/hms"', compose_env)
             core = ET.parse(output / "core-site.xml")
@@ -74,7 +77,63 @@ class HiveFixtureTest(unittest.TestCase):
             env = (output / "env.sh").read_text()
             self.assertIn("NOVAROCKS_ICEBERG_HMS_URI=thrift://127.0.0.1:28005", env)
             self.assertIn("NOVA_ENV_HIVE_COMPOSE_PROJECT=nr-fixture-hms", env)
+            self.assertIn("NOVA_ENV_HIVE_COMPOSE_SERVICE=hms", env)
+            self.assertIn("NOVAROCKS_HIVE_CONTAINER_URI=thrift://hms:9083", env)
+            self.assertEqual(env_values(output / "env.sh")["NOVA_ENV_HIVE_COMPOSE_FILE"], str(HMS / "compose.yml"))
+            self.assertFalse((output / "compose.yml").exists())
             self.assertEqual((output / "core-site.xml").stat().st_mode & 0o777, 0o644)
+
+    def test_independent_project_uses_its_own_service_and_port(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, SHARED_ENV, clear=True):
+            output = Path(temporary).resolve() / "other hms"
+            config.main(["--image", "fixture/hms:test", "--project", "hms-test-313",
+                         "--port", "28105", "--output", str(output)])
+            env = env_values(output / "env.sh")
+            self.assertEqual(env["NOVA_ENV_HIVE_COMPOSE_PROJECT"], "hms-test-313")
+            self.assertEqual(env["NOVA_ENV_HIVE_COMPOSE_SERVICE"], "hms-test-313")
+            self.assertEqual(env["NOVA_ENV_HIVE_COMPOSE_FILE"], str(output / "compose.yml"))
+            self.assertEqual(env["NOVA_ENV_HIVE_COMPOSE_ENV"], str(output / "compose.env"))
+            self.assertIn('NOVA_ENV_HMS_PORT="28105"', (output / "compose.env").read_text())
+            self.assertEqual((output / "compose.yml").read_text(),
+                             (HMS / "compose.yml").read_text().replace("\n  hms:\n", "\n  hms-test-313:\n"))
+            self.assertEqual(env["NOVAROCKS_HIVE_CONTAINER_URI"], "thrift://hms-test-313:9083")
+            self.assertEqual(env["NOVAROCKS_ICEBERG_HMS_URI"], "thrift://127.0.0.1:28105")
+            self.assertIn("spark.sql.catalog.hms_catalog.uri thrift://hms-test-313:9083",
+                          Path(env["NOVAROCKS_SPARK_HMS_DEFAULTS"]).read_text())
+            os.environ.update(env, AWS_S3_ENDPOINT="http://127.0.0.1:28000")
+            self.assertEqual(hive.endpoints()["hms"], "thrift://hms-test-313:9083")
+            self.assertEqual(hive.hms_command(None), [
+                "docker", "compose", "--env-file", str(output / "compose.env"),
+                "-p", "hms-test-313", "-f", str(output / "compose.yml"), "exec", "-T", "hms-test-313",
+            ])
+
+    def test_independent_project_cannot_overwrite_default_output(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, SHARED_ENV, clear=True):
+            shared = Path(temporary) / "local"
+            alias = Path(temporary) / "alias"
+            config.generate(shared, "fixture/hms:shared")
+            alias.symlink_to(shared, target_is_directory=True)
+            before = {file.name: file.read_bytes() for file in shared.iterdir()}
+            with patch.object(config, "DEFAULT_OUTPUT", shared):
+                for options in ([], ["--output", str(shared)], ["--output", str(alias)]):
+                    with self.subTest(options=options), patch("sys.stderr", new_callable=io.StringIO) as error:
+                        with self.assertRaises(SystemExit):
+                            config.main(["--image", "fixture/hms:test", "--project", "other-hms",
+                                         "--port", "28105", *options])
+                        self.assertIn("--output", error.getvalue())
+            self.assertEqual({file.name: file.read_bytes() for file in shared.iterdir()}, before)
+
+    def test_invalid_names_and_ports_are_rejected_before_writing(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, SHARED_ENV, clear=True):
+            output = Path(temporary) / "independent"
+            for project in ("bad_label", "-hms", "hms-", "HMS", "a" * 64, "hms", "nr-fixture-hms-hms-1",
+                            "nr-fixture-shared", "minio", "spark", "rest-mv"):
+                with self.subTest(project=project), self.assertRaisesRegex(ValueError, "--project"):
+                    config.generate(output, "fixture/hms:test", project=project, port=28105)
+            for port in (0, -1, 65536, 28005):
+                with self.subTest(port=port), self.assertRaisesRegex(ValueError, "--port"):
+                    config.generate(output, "fixture/hms:test", project="other-hms", port=port)
+            self.assertFalse(output.exists())
 
     def test_spark_uses_the_selected_compose_and_original_program(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -39,15 +39,11 @@ use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path, sync::Mutex, time::Instant};
 
 #[derive(Default)]
-pub(super) struct Metadata<const LINE: u8>(Mutex<Option<MySqlBatch>>);
+pub(super) struct Metadata(Mutex<Option<MySqlBatch>>);
 
-impl<const LINE: u8> Scenario for Metadata<LINE> {
+impl Scenario for Metadata {
     fn name(&self) -> &'static str {
-        match LINE {
-            8 => "mysql/metadata-8",
-            9 => "mysql/metadata-9",
-            _ => unreachable!(),
-        }
+        "mysql/metadata-8"
     }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("mysql")
@@ -79,7 +75,6 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
         let batch = MySqlBatch::start_with_tls(
             workspace_root()?,
             root,
-            LINE,
             &tls,
             deadline
                 .checked_duration_since(Instant::now())
@@ -187,10 +182,7 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
             .unwrap()
             .server_version()
             .to_owned();
-        ensure!(
-            server.starts_with(&format!("{LINE}.")),
-            "Wrong MySQL version {server}"
-        );
+        ensure!(server.starts_with("8."), "Wrong MySQL version {server}");
         cx.action(format!("MySQL {server} with a role-local trust root"));
         ensure!(cx.handle().be_count() == 3);
         let workers = cx.handle().launched_worker_topology()?;

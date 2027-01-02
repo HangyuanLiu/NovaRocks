@@ -33,6 +33,7 @@ use std::{
 };
 
 pub(crate) const SHOP: &str = "tests/sql/correctness/mysql/shop.sql";
+pub(crate) const LINE: u8 = 8;
 
 /// Observe process signals while the runner owns a MySQL batch. The runtime
 /// joins its worker before the caller restores the batch environment.
@@ -60,7 +61,7 @@ pub fn watch_signals(
 #[derive(Default)]
 pub(crate) struct Inputs {
     script: Option<String>,
-    images: BTreeMap<u8, (MySqlImageRef, String)>,
+    image: Option<(MySqlImageRef, String)>,
 }
 
 impl Inputs {
@@ -78,12 +79,11 @@ impl Inputs {
     pub fn inspect(
         &mut self,
         root: &Path,
-        line: u8,
         offline: bool,
         bound: &mut BTreeMap<String, String>,
     ) -> Result<()> {
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.images.entry(line) {
-            let image = mysql_image(root, line)?;
+        if self.image.is_none() {
+            let image = mysql_image(root, LINE)?;
             if offline {
                 return Ok(());
             }
@@ -93,9 +93,9 @@ impl Inputs {
                 &BTreeMap::new(),
             )
             .with_context(|| format!("inspect {} on {}", image.alias, image.platform))?;
-            entry.insert((image, id));
+            self.image = Some((image, id));
         }
-        let (image, id) = &self.images[&line];
+        let (image, id) = self.image.as_ref().expect("checked MySQL image");
         bound.insert(image.name.clone(), id.clone());
         Ok(())
     }
@@ -103,14 +103,10 @@ impl Inputs {
     pub fn start(
         &self,
         root: &Path,
-        line: u8,
         timeout: std::time::Duration,
         interrupted: Arc<AtomicBool>,
     ) -> Result<(MySqlBatch, Value)> {
-        let (image, id) = self
-            .images
-            .get(&line)
-            .context("missing checked MySQL image")?;
+        let (image, id) = self.image.as_ref().context("missing checked MySQL image")?;
         let script = self.script.as_deref().context("missing checked shop.sql")?;
         let batch = MySqlBatch::start(
             root,
@@ -120,7 +116,7 @@ impl Inputs {
             timeout,
             interrupted,
         )?;
-        let facts = json!({"kind":"mysql_start","mysql_version":line,"image":image,"image_id":id,
+        let facts = json!({"kind":"mysql_start","mysql_version":LINE,"image":image,"image_id":id,
             "server_version":batch.server_version(),"host_address":batch.host_address(),
             "container_address":batch.container_address(),"shop_sha256":crate::results_record::digest(script.as_bytes())});
         Ok((batch, facts))
@@ -192,14 +188,12 @@ fn properties(address: &str, purpose: CatalogPurpose, side: MySqlSide) -> BTreeM
 }
 
 pub(crate) struct NativeCase {
-    line: u8,
     sides: BTreeMap<Engine, CaseBinding>,
     observations: RefCell<BTreeMap<(usize, Engine), Value>>,
 }
 
 impl NativeCase {
     pub fn bind(
-        line: u8,
         batch: &MySqlBatch,
         engine: Engine,
         case: &SqlCase,
@@ -217,13 +211,11 @@ impl NativeCase {
             sides.insert(engine, batch.bind(side, database)?);
         }
         let planned = omitted(
-            line,
             case,
             sides.keys().copied(),
             "case stopped before native step",
         );
         Ok(Self {
-            line,
             sides,
             observations: RefCell::new(planned),
         })
@@ -239,7 +231,7 @@ impl NativeCase {
             .mysql_native
             .as_ref()
             .context("missing native action")?;
-        let mut record = native_record(self.line, engine, step.query_number, action);
+        let mut record = native_record(engine, step.query_number, action);
         let result = match action {
             MySqlNative::Prepare => binding.prepare(&step.sql),
             MySqlNative::Read { db, columns, rows } => binding
@@ -283,7 +275,6 @@ impl NativeCase {
 }
 
 pub fn omitted(
-    line: u8,
     case: &SqlCase,
     engines: impl Iterator<Item = Engine> + Clone,
     reason: &str,
@@ -292,7 +283,7 @@ pub fn omitted(
     for step in &case.steps {
         if let Some(action) = &step.meta.mysql_native {
             for engine in engines.clone() {
-                let mut record = native_record(line, engine, step.query_number, action);
+                let mut record = native_record(engine, step.query_number, action);
                 record["status"] = json!("not_run");
                 record["reason"] = json!(reason);
                 records.insert((step.query_number, engine), record);
@@ -302,8 +293,8 @@ pub fn omitted(
     records
 }
 
-fn native_record(line: u8, engine: Engine, step: usize, action: &MySqlNative) -> Value {
-    let mut record = json!({"mysql_version":line,"step":step,"engine":engine,"db":action.db()});
+fn native_record(engine: Engine, step: usize, action: &MySqlNative) -> Value {
+    let mut record = json!({"mysql_version":LINE,"step":step,"engine":engine,"db":action.db()});
     match action {
         MySqlNative::Prepare => {
             record["op"] = json!("prepare");
@@ -356,10 +347,10 @@ mod tests {
             columns: vec!["code".into()],
             rows: vec![vec!["A ".into()]],
         };
-        let trino = native_record(9, Engine::Trino, 3, &action);
-        let target = native_record(9, Engine::NovaRocks, 3, &action);
+        let trino = native_record(Engine::Trino, 3, &action);
+        let target = native_record(Engine::NovaRocks, 3, &action);
         assert_ne!(target["engine"], trino["engine"]);
-        assert_eq!(trino["mysql_version"], 9);
+        assert_eq!(trino["mysql_version"], 8);
         assert_eq!(trino["expected"]["rows"][0][0], "A ");
     }
 }

@@ -1667,20 +1667,12 @@ MySQL connector compatibility, remote reads, and write effects
 
 - `system-scenario:mysql/credentials-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/credentials-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
-- `system-scenario:mysql/credentials-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
-- `system-scenario:mysql/credentials-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/dml-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/dml-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
-- `system-scenario:mysql/dml-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
-- `system-scenario:mysql/dml-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
-- `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
-- `system-scenario:mysql/reads-9` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
 - `system-scenario:mysql/writes-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/writes-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
-- `system-scenario:mysql/writes-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
-- `system-scenario:mysql/writes-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 
 ### `object-storage`
 

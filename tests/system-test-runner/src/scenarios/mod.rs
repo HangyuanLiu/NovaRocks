@@ -302,22 +302,14 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<role_directories::RoleHealthTrino484>::default());
     scenarios.push(Box::<role_startup::RoleStartupSigterm>::default());
     scenarios.extend(trino_protocol::scenarios());
-    scenarios.push(Box::<mysql_metadata::Metadata<8>>::default());
-    scenarios.push(Box::<mysql_metadata::Metadata<9>>::default());
-    scenarios.push(Box::<mysql_reads::Reads<8>>::default());
-    scenarios.push(Box::<mysql_reads::Reads<9>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<8, false, false, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<8, true, false, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<9, false, false, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<9, true, false, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<8, false>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<8, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<9, false>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<9, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<8, false, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<8, true, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<9, false, true>>::default());
-    scenarios.push(Box::<mysql_writes::Writes<9, true, true>>::default());
+    scenarios.push(Box::<mysql_metadata::Metadata>::default());
+    scenarios.push(Box::<mysql_reads::Reads>::default());
+    scenarios.push(Box::<mysql_writes::Writes<false, false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<true, false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<false>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<true, true>>::default());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));

@@ -366,26 +366,15 @@ impl SuiteManifest {
     }
 
     /// Apply the same invocation to suite, feature and member selections.
-    /// Listing without a version shows every applicable line.
     pub(crate) fn paused_reason(&self, case: &str, cli: &crate::Cli) -> Option<&str> {
         if let Some(reason) = self.disabled_reason.as_deref() {
             return Some(reason);
         }
-        let conditions = self.case_conditions.get(case);
-        if let Some(reason) = conditions
+        self.case_conditions
+            .get(case)
             .and_then(|c| c.engine_scope.as_ref())
             .or(self.conditions.engine_scope.as_ref())
             .and_then(|scope| scope.paused_reason(cli))
-        {
-            return Some(reason);
-        }
-        let conditions = conditions?;
-        let versions = conditions.mysql_versions.as_ref()?;
-        if !cli.mysql_version.is_empty() && !cli.mysql_version.iter().any(|v| versions.contains(v))
-        {
-            return conditions.mysql_version_reason.as_deref();
-        }
-        None
     }
 
     pub(crate) fn case_is_explicit(&self, case: &str) -> bool {
@@ -424,11 +413,6 @@ impl SuiteManifest {
 
     pub fn parse(content: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(content).context("failed to parse suite manifest")?;
-        anyhow::ensure!(
-            manifest.conditions.mysql_versions.is_none()
-                && manifest.conditions.mysql_version_reason.is_none(),
-            "declare mysql_versions and mysql_version_reason in case_conditions"
-        );
         // The same read-only boundary covers the suite's initialization and cleanup hooks.
         anyhow::ensure!(
             manifest

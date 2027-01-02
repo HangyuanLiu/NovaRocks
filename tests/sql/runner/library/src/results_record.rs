@@ -572,7 +572,6 @@ pub(crate) fn declarations(
                 .or(manifest.disabled_reason.as_deref());
             value["disabled_reason"] = json!(disabled);
             if requirements.requires_mysql() {
-                value["mysql_versions"] = json!(requirements.mysql_versions());
                 value["owned_inputs"]
                     .as_array_mut()
                     .unwrap()

@@ -504,10 +504,6 @@ fn annotate_failure_with_engine_error_code(message: &str, source: &str) -> Strin
     about = "Run SQL correctness tests for suite directories under tests/sql/correctness/"
 )]
 pub(crate) struct Cli {
-    /// Select the MySQL fixture major version. Repeat for both lines.
-    #[arg(long, value_parser = clap::value_parser!(u8).range(8..=9))]
-    mysql_version: Vec<u8>,
-
     /// Suite name(s), comma-separated. Use "all" for all active suite containers.
     #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens", "feature", "member", "sql"])]
     suite: Option<String>,
@@ -777,7 +773,7 @@ struct PublicationServiceFixture {
 /// Shared, read-only context for running cases within a suite.
 #[derive(Clone)]
 struct SuiteRunContext {
-    mysql: Option<(u8, Arc<novarocks_cluster_harness::mysql::MySqlBatch>)>,
+    mysql: Option<Arc<novarocks_cluster_harness::mysql::MySqlBatch>>,
     /// The engine this context connects to.
     engine: execution_plan::Engine,
     /// The only case is a statement from the command line.
@@ -3351,9 +3347,7 @@ fn run_case(
         let native = ctx
             .mysql
             .as_ref()
-            .map(|(line, batch)| {
-                mysql::NativeCase::bind(*line, batch, ctx.engine, case, peer.map(|p| p.case))
-            })
+            .map(|batch| mysql::NativeCase::bind(batch, ctx.engine, case, peer.map(|p| p.case)))
             .transpose();
         let mut outcome = match native {
             Ok(native) => {
@@ -3380,7 +3374,7 @@ fn run_case(
         };
         if outcome.status == CaseStatus::Fail
             && !abort.load(Ordering::Relaxed)
-            && let Some((_, batch)) = &ctx.mysql
+            && let Some(batch) = &ctx.mysql
             && let Err(error) = batch.check_ready()
         {
             abort.store(true, Ordering::Relaxed);
@@ -3406,11 +3400,8 @@ fn run_case(
         }
         outcome
     };
-    if let Some((line, _)) = &ctx.mysql
-        && evidence.mysql_native.is_empty()
-    {
+    if ctx.mysql.is_some() && evidence.mysql_native.is_empty() {
         evidence.mysql_native = mysql::omitted(
-            *line,
             case,
             std::iter::once(ctx.engine).chain(peer.map(|_| execution_plan::Engine::Trino)),
             "case did not start or database binding failed",
@@ -6219,7 +6210,7 @@ fn launch_profile_name(profile: novarocks_cluster_harness::LaunchProfile) -> &'s
 struct CheckedRunInputs {
     paimon_input: Option<preconfigured_catalogs::Publication>,
     bindings: run_inputs::Bindings,
-    variants: BTreeMap<String, BTreeMap<String, Vec<run_variant::RunVariant>>>,
+    variants: BTreeMap<String, BTreeMap<String, RunVariant>>,
     storage_kind: Option<config::FixtureStorageKind>,
     mysql_inputs: mysql::Inputs,
     shared: Option<FixtureEndpoints>,
@@ -6245,7 +6236,6 @@ fn check_selected_run_inputs(
 ) -> Result<CheckedRunInputs> {
     use config::FixtureStorageKind;
     use preconfigured_catalogs::CatalogPurpose;
-    use run_variant::RunVariant;
 
     let members = selected
         .files
@@ -6279,7 +6269,7 @@ fn check_selected_run_inputs(
     let topology_failure = validate_cluster_args(cluster_mode, backend_count)
         .err()
         .map(|e| e.to_string());
-    let mut variants = BTreeMap::<String, BTreeMap<String, Vec<RunVariant>>>::new();
+    let mut variants = BTreeMap::<String, BTreeMap<String, RunVariant>>::new();
     let engines = |suite: &str, case: &str| {
         let plan = selected.plans.get(suite).and_then(|plans| plans.get(case));
         execution_plan::case_engines(cli, plan)
@@ -6396,22 +6386,6 @@ fn check_selected_run_inputs(
             } else {
                 storage_kind.filter(|_| req.requires_rest())
             };
-        if req.requires_mysql() {
-            if cli.mysql_version.is_empty() && !cli.dry_run {
-                reject(
-                    "select --mysql-version 8 or --mysql-version 9".into(),
-                    &["catalogs"],
-                );
-            }
-            if cli.mode == Mode::Record
-                && cli.mysql_version.iter().collect::<BTreeSet<_>>().len() != 1
-            {
-                reject(
-                    "MySQL recording requires exactly one --mysql-version".into(),
-                    &["catalogs"],
-                );
-            }
-        }
         let storage_variant = RunVariant::bind(req, effective_storage, None);
         let profile_variant =
             RunVariant::bind(req, FixtureStorageKind::Minio, cli.cluster_launch_profile);
@@ -6454,7 +6428,7 @@ fn check_selected_run_inputs(
             if external
                 && (variant.fixture.publication_proxy
                     || variant.fixture.mv_hook
-                    || req.requires_mysql()
+                    || variant.fixture.mysql
                     || req.conditions.case_input.is_some())
             {
                 reject(
@@ -6490,7 +6464,7 @@ fn check_selected_run_inputs(
             variants
                 .entry(suite.to_string())
                 .or_default()
-                .insert(case.to_string(), variant.expand(req, &cli.mysql_version));
+                .insert(case.to_string(), variant);
         }
     }
     ensure!(
@@ -6517,13 +6491,11 @@ fn check_selected_run_inputs(
         };
     let has_shared = variants
         .values()
-        .flatten()
-        .flat_map(|(_, variants)| variants)
+        .flat_map(BTreeMap::values)
         .any(|v| v.fixture.storage.is_some() && !v.fixture.exclusive());
     let has_exclusive = variants
         .values()
-        .flatten()
-        .flat_map(|(_, variants)| variants)
+        .flat_map(BTreeMap::values)
         .any(|v| v.fixture.exclusive());
     let shared = has_shared.then(|| FixtureEndpoints::from_runner_config(config));
     let exclusive = has_exclusive.then(|| FixtureEndpoints::from_exclusive_fixture(config));
@@ -6581,8 +6553,7 @@ fn check_selected_run_inputs(
         if let Some(error) = role_inputs.as_ref().filter(|_| on_target) {
             record(Err(anyhow::anyhow!("{error:#}")), "role input");
         }
-        let instances = &variants[suite][case];
-        let variant = &instances[0].fixture;
+        let variant = &variants[suite][case].fixture;
         if variant.exclusive() {
             if let Some(Err(error)) = &exclusive {
                 record(Err(anyhow::anyhow!("{error:#}")), "exclusive fixture");
@@ -6625,14 +6596,12 @@ fn check_selected_run_inputs(
                 "Paimon publication",
             );
         }
-        if req.requires_mysql() {
+        if variant.mysql {
             record(mysql_inputs.shop(root, bound), "shop.sql");
-            for line in instances.iter().filter_map(|v| v.fixture.mysql) {
-                record(
-                    mysql_inputs.inspect(root, line, cli.dry_run, bound),
-                    &format!("mysql-{line}"),
-                );
-            }
+            record(
+                mysql_inputs.inspect(root, cli.dry_run, bound),
+                &format!("mysql-{}", mysql::LINE),
+            );
         }
         let endpoints = if variant.exclusive() {
             &exclusive
@@ -7488,39 +7457,35 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         "path": path,
                     }))?;
                 }
-                let _signals = (!cli.dry_run && variant.mysql.is_some())
+                let _signals = (!cli.dry_run && variant.mysql)
                     .then(|| mysql::watch_signals(interrupted.clone(), abort.clone()))
                     .transpose()?;
-                if !cli.dry_run
-                    && let Some(line) = variant.mysql
-                {
+                if !cli.dry_run && variant.mysql {
                     let (service, facts) = mysql_inputs.start(
                         &base_dir,
-                        line,
                         cluster::startup_timeout(),
                         interrupted.clone(),
                     )?;
-                    mysql_batch = Some((line, Arc::new(service)));
+                    mysql_batch = Some(Arc::new(service));
                     results_writer.write(facts)?;
                 }
                 if batch
                     .catalogs
                     .contains(&preconfigured_catalogs::CatalogPurpose::MySqlLimited)
-                    && let Some((_, service)) = &mysql_batch
+                    && let Some(service) = &mysql_batch
                 {
                     service.grant_order_id_only()?;
                 }
-                let target_mysql =
-                    mysql_batch
-                        .as_ref()
-                        .filter(|_| needs_target)
-                        .map(|(_, service)| {
-                            mysql::Catalogs::new(
-                                service,
-                                &batch.catalogs,
-                                novarocks_cluster_harness::mysql::MySqlSide::NovaRocks,
-                            )
-                        });
+                let target_mysql = mysql_batch
+                    .as_ref()
+                    .filter(|_| needs_target)
+                    .map(|service| {
+                        mysql::Catalogs::new(
+                            service,
+                            &batch.catalogs,
+                            novarocks_cluster_harness::mysql::MySqlSide::NovaRocks,
+                        )
+                    });
                 let target_hive = batch_hive.filter(|_| needs_target);
                 let fixture_catalogs = (fixture_endpoints.is_some()
                     || target_mysql.is_some()
@@ -7947,19 +7912,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         case["bindings"] = serde_json::json!(
                             input_bindings[&format!("{}/{id}", input.suite_name)]
                         );
-                        if let Some(line) = variant.mysql {
+                        if variant.mysql {
                             ensure!(
                                 suite_facts[&input.suite_name].1["shop_sha256"]
                                     == case["bindings"]["shop.sql"],
                                 "shop.sql changed after preflight"
                             );
-                            case["mysql_version"] = serde_json::json!(line);
-                            case["bindings"]
-                                .as_object_mut()
-                                .expect("member bindings")
-                                .retain(|key, _| {
-                                    !key.starts_with("mysql-") || key == &format!("mysql-{line}")
-                                });
+                            case["mysql_version"] = serde_json::json!(mysql::LINE);
                         }
                         case["loadable"] = serde_json::json!(failure.is_none());
                         case["load_error"] = serde_json::json!(failure.map(|f| f.error.clone()));
@@ -8214,7 +8173,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 let env_file = fixture_endpoints.map(|_| subprocess_environment
                                     .get("NOVA_ENV_REST_ENV_FILE").map(Path::new)
                                     .context("starting Trino requires the fixture environment file (spark_env_file)")).transpose()?;
-                                let mysql_catalogs = mysql_batch.as_ref().map(|(_, service)| {
+                                let mysql_catalogs = mysql_batch.as_ref().map(|service| {
                                     mysql::Catalogs::new(
                                         service,
                                         &batch.catalogs,
@@ -8791,11 +8750,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 Ok(code)
             });
             let mut fixture_failures = Vec::new();
-            if let Some((line, batch)) = mysql_batch.take() {
+            if let Some(batch) = mysql_batch.take() {
                 let exit = Arc::try_unwrap(batch)
                     .map_err(|_| anyhow::anyhow!("MySQL batch still held by a case"))
                     .and_then(|service| service.close());
-                results_writer.write(serde_json::json!({"kind":"mysql_exit","mysql_version":line,"error":exit.as_ref().err().map(|e|format!("{e:#}"))}))?;
+                results_writer.write(serde_json::json!({
+                    "kind": "mysql_exit",
+                    "mysql_version": mysql::LINE,
+                    "error": exit.as_ref().err().map(|e| format!("{e:#}")),
+                }))?;
                 if let Err(error) = exit {
                     fixture_failures.push(format!("close MySQL batch: {error:#}"));
                 }
@@ -8977,7 +8940,8 @@ impl FixtureLaunchBatch {
             "index": index + 1,
             "profile": launch_profile_name(self.variant.profile),
             "fixture": self.variant.fixture.label(),
-            "storage": self.variant.fixture.storage.map(|k| k.label()), "mysql_version": self.variant.fixture.mysql,
+            "storage": self.variant.fixture.storage.map(|k| k.label()),
+            "mysql_version": self.variant.fixture.mysql.then_some(mysql::LINE),
             "suites": self.cases.keys().collect::<Vec<_>>(),
             "members": members,
         })
@@ -8985,16 +8949,13 @@ impl FixtureLaunchBatch {
 }
 
 fn fixture_launch_batches(
-    variants: &BTreeMap<String, BTreeMap<String, Vec<RunVariant>>>,
+    variants: &BTreeMap<String, BTreeMap<String, RunVariant>>,
     requirements: &BTreeMap<String, BTreeMap<String, case_conditions::CaseRequirements>>,
 ) -> Vec<FixtureLaunchBatch> {
     let mut batches: Vec<FixtureLaunchBatch> = Vec::new();
     for (suite, cases) in variants {
         let audit_detached_work = audits_detached_work(suite);
-        for (case, variant) in cases
-            .iter()
-            .flat_map(|(c, vs)| vs.iter().map(move |v| (c, v)))
-        {
+        for (case, variant) in cases {
             let batch = if let Some(index) = batches
                 .iter()
                 .position(|b| b.variant == *variant && b.audit_detached_work == audit_detached_work)
@@ -11388,7 +11349,7 @@ oss_sk = "private-secret"
                             None,
                         )
                         .unwrap();
-                        (case.clone(), variant.expand(requirements, &[8, 9]))
+                        (case.clone(), variant)
                     })
                     .collect();
                 (suite.clone(), cases)
@@ -11398,7 +11359,7 @@ oss_sk = "private-secret"
     }
 
     #[test]
-    fn mysql_lines_expand_without_repeating_rest_only_members() {
+    fn mysql_and_rest_members_run_once_with_their_requested_services() {
         use crate::preconfigured_catalogs::CatalogPurpose::{MySql, Rest};
         let req = |catalogs| {
             let mut req = crate::case_conditions::CaseRequirements::default();
@@ -11411,35 +11372,25 @@ oss_sk = "private-secret"
             ("ordinary".into(), req(vec![Rest])),
         ]);
         let batches = fixture_batches_for_tests(&BTreeMap::from([("example".into(), cases)]));
-        let labels = batches
-            .iter()
-            .map(|b| b.variant.fixture.label())
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(
-            labels,
-            [
-                "mysql-8",
-                "mysql-9",
-                "shared-rest",
-                "shared-rest+mysql-8",
-                "shared-rest+mysql-9"
-            ]
-            .map(String::from)
-            .into()
-        );
-        assert_eq!(batches.len(), 5);
-        for batch in batches {
+        assert_eq!(batches.len(), 3);
+        for (case, fixture, version) in [
+            ("orders", "mysql-8", Some(8)),
+            ("join", "shared-rest+mysql-8", Some(8)),
+            ("ordinary", "shared-rest", None),
+        ] {
+            let batch = batches
+                .iter()
+                .find(|batch| batch.cases["example"].contains(case))
+                .unwrap();
+            let record = batch.record(0);
+            assert_eq!(record["fixture"], fixture);
+            assert_eq!(record["mysql_version"], serde_json::json!(version));
+            assert_eq!(record["storage"].is_null(), case == "orders");
             assert_eq!(
-                batch.variant.fixture.storage.is_none(),
-                batch.cases["example"].contains("orders")
+                record["members"],
+                serde_json::json!([format!("sql-case:example/{case}")])
             );
         }
-        let mut single = req(vec![MySql]);
-        single.conditions.mysql_versions = Some(vec![9]);
-        let variant =
-            super::RunVariant::bind(&single, crate::config::FixtureStorageKind::Minio, None)
-                .unwrap();
-        assert_eq!(variant.expand(&single, &[9, 8, 9]).len(), 1);
     }
 
     fn dataset_requirement(

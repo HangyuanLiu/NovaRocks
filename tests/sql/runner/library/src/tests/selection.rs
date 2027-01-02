@@ -434,7 +434,6 @@ fn mysql_eligibility_is_per_case_and_does_not_change_ownership() {
         let req = manifest.requirements(&path, case);
         assert!(req.explicit_only());
         assert!(req.requires_mysql() && !req.requires_rest());
-        assert_eq!(req.mysql_versions(), &[8, 9]);
         let conditions = serde_json::json!(req);
         assert_eq!(conditions["sources"]["engine_scope"][0]["key"], key);
         if case == "orders" {
@@ -483,6 +482,10 @@ fn mysql_eligibility_is_per_case_and_does_not_change_ownership() {
         panic!("an explicit, entirely paused execution must report its reason");
     };
     assert!(error.to_string().contains("Connector pending"));
+
+    let mut paused = manifest.clone();
+    paused.disabled_reason = Some("Suite paused".into());
+    assert_eq!(paused.paused_reason("receipt", &cli), Some("Suite paused"));
 }
 
 #[test]
@@ -524,7 +527,6 @@ fn mysql_listing_retains_paused_inputs_but_only_batches_active_members() {
     assert_eq!(cases[1]["disabled_reason"], "Connector pending");
     assert_eq!(declaration["selection"]["paused"][0]["id"], cases[1]["id"]);
     for case in cases {
-        assert_eq!(case["mysql_versions"], serde_json::json!([8, 9]));
         assert!(
             case["owned_inputs"]
                 .as_array()
@@ -534,16 +536,14 @@ fn mysql_listing_retains_paused_inputs_but_only_batches_active_members() {
         );
     }
     let batches = declaration["batch_requirements"].as_array().unwrap();
-    assert!(!batches.is_empty());
-    assert!(
-        batches
-            .iter()
-            .all(|batch| batch["cases"] == serde_json::json!(["orders"]))
-    );
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0]["cases"], serde_json::json!(["orders"]));
+    assert_eq!(batches[0]["fixture"], "mysql-8");
+    assert_eq!(batches[0]["fixture_by_storage"], serde_json::json!({}));
 }
 
 #[test]
-fn mysql_version_expansion_preserves_the_requested_service_set() {
+fn mysql_binding_preserves_the_requested_service_set() {
     use crate::config::FixtureStorageKind::Minio;
     let manifest = crate::SuiteManifest::parse(
         r#"
@@ -551,30 +551,25 @@ fn mysql_version_expansion_preserves_the_requested_service_set() {
 catalogs = ["mysql"]
 [case_conditions.cross]
 catalogs = ["mysql", "ice_rest"]
-[case_conditions.only9]
-catalogs = ["mysql"]
-mysql_versions = [9]
-mysql_version_reason = "MySQL 9 metadata"
 "#,
     )
     .unwrap();
-    let expand = |case, lines: &[u8]| {
+    let bind = |case| {
         let req = manifest.requirements(std::path::Path::new("suite.toml"), case);
-        crate::run_variant::RunVariant::bind(&req, Minio, None)
+        let fixture = crate::run_variant::RunVariant::bind(&req, Minio, None)
             .unwrap()
-            .expand(&req, lines)
-            .into_iter()
-            .map(|v| (v.fixture.mysql, v.fixture.storage))
-            .collect::<Vec<_>>()
+            .fixture;
+        let labels = crate::run_variant::fixture_by_storage(&req);
+        if fixture.storage.is_some() {
+            assert_eq!(labels["minio"], fixture.label());
+        } else {
+            assert!(labels.is_empty());
+        }
+        (fixture.mysql, fixture.storage)
     };
-    assert_eq!(
-        expand("orders", &[8, 8, 9]),
-        [(Some(8), None), (Some(9), None)]
-    );
-    assert_eq!(expand("cross", &[9]), [(Some(9), Some(Minio))]);
-    assert_eq!(expand("only9", &[8, 9]), [(Some(9), None)]);
-    assert!(expand("only9", &[8]).is_empty());
-    assert_eq!(expand("ordinary", &[8, 9]), [(None, Some(Minio))]);
+    assert_eq!(bind("orders"), (true, None));
+    assert_eq!(bind("cross"), (true, Some(Minio)));
+    assert_eq!(bind("ordinary"), (false, Some(Minio)));
 }
 
 #[test]
@@ -601,59 +596,13 @@ fn mysql_shared_input_is_bound_from_the_attempt_files() {
 }
 
 #[test]
-fn mysql_version_restriction_explains_empty_intersection_and_respects_suite_pause() {
-    let mut manifest = crate::SuiteManifest::parse(
-        r#"
-[conditions]
-catalogs = ["mysql"]
-[case_conditions.special]
-mysql_versions = [9]
-mysql_version_reason = "Needs MySQL 9"
-"#,
-    )
-    .unwrap();
-    let req = manifest.requirements(std::path::Path::new("suite.toml"), "special");
-    req.validate_declarations().unwrap();
-    assert_eq!(req.mysql_versions(), &[9]);
-    let cli = Cli::parse_from(["runner", "--suite", "mysql", "--mysql-version", "8"]);
-    assert_eq!(
-        manifest.paused_reason("special", &cli),
-        Some("Needs MySQL 9")
-    );
-    assert_eq!(manifest.paused_reason("orders", &cli), None);
-    let both = Cli::parse_from([
-        "runner",
-        "--suite",
-        "mysql",
-        "--mysql-version",
-        "8",
-        "--mysql-version",
-        "9",
-    ]);
-    assert_eq!(manifest.paused_reason("special", &both), None);
-    let list = Cli::parse_from(["runner", "--list-declarations"]);
-    assert_eq!(manifest.paused_reason("special", &list), None);
-    manifest.disabled_reason = Some("Suite paused".into());
-    assert_eq!(
-        manifest.paused_reason("special", &cli),
-        Some("Suite paused")
-    );
-}
-
-#[test]
-fn malformed_engine_scopes_and_version_restrictions_are_rejected() {
+fn malformed_engine_scopes_are_rejected() {
     for condition in [
         "engine_scope = { engines = [] }",
         "engine_scope = { engines = ['trino'] }",
         "engine_scope = { engines = ['trino'], reason = ' ' }",
         "engine_scope = { engines = ['novarocks', 'novarocks'] }",
         "engine_scope = { engines = ['mysql'], reason = 'Not an engine' }",
-        "mysql_versions = [5]\nmysql_version_reason = 'Unsupported line'",
-        "mysql_versions = []\nmysql_version_reason = 'Empty'",
-        "mysql_versions = [9]",
-        "mysql_versions = [8]\nmysql_version_reason = ' '",
-        "mysql_version_reason = 'Missing line'",
-        "catalogs = ['ice_rest']\nmysql_versions = [8]\nmysql_version_reason = 'No MySQL'",
     ] {
         let content =
             format!("[conditions]\ncatalogs = ['mysql']\n[case_conditions.test]\n{condition}");
@@ -678,34 +627,29 @@ fn mysql_preflight_checks_every_selected_image_before_starting_any_service() -> 
         path.join("docker/fixture-inputs/versions.json"),
     )?;
     fs::write(path.join(crate::mysql::SHOP), "SELECT 1;")?;
-    // No service is contacted. Simulate a missing later line with the real
-    // executable boundary, leaving the first checked image available.
+    // The input checker inspects both images without contacting Docker.
+    let missing = path.join("docker/iceberg-rest/missing");
     fs::write(
         path.join("docker/iceberg-rest/sql_inputs.py"),
         r#"
 from pathlib import Path
 import sys
-assert sys.argv[1] == 'mysql'
-root = Path(__file__).parent
-with (root / 'checked').open('a') as out:
-    print(sys.argv[2], file=out)
-if ':9.' in sys.argv[2]:
+image = sys.argv[1]
+if image in Path(__file__).with_name('missing').read_text().split():
     sys.exit(2)
-print('sha256:' + '8' * 64)
+print('sha256:' + {'mysql': '8', 'trino': '4'}[image] * 64)
 "#,
     )?;
     let suites = crate::build_suite_configs(path)?;
     let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;
     let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
-    let mut cli = Cli::try_parse_from([
+    let cli = Cli::try_parse_from([
         "runner",
         "--suite",
         "mysql",
         "--include-explicit",
         "--engine",
         "trino",
-        "--reference-url",
-        "http://localhost:8080",
         "--check-run-inputs",
     ])?;
     let sources = crate::fixture_context::selected_sources(&cli, path, &["mysql".into()], &suites)?;
@@ -717,33 +661,40 @@ print('sha256:' + '8' * 64)
         "fixture_object_store_kind".into(),
         "invalid-unused-storage".into(),
     );
-    let check = |cli: &Cli| {
+    let check = || {
         crate::check_selected_run_inputs(
-            cli,
+            &cli,
             path,
             &config,
             &selected,
             &mut crate::run_inputs::Issues::default(),
         )
     };
-    assert!(
-        check(&cli)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("--mysql-version")
-    );
-    cli.mysql_version = vec![8, 8, 9];
-    let error = check(&cli).err().unwrap().to_string();
-    assert!(
-        error.contains("mysql-9")
-            && error.contains("mysql/orders")
-            && error.contains("mysql/receipt"),
-        "{error}"
-    );
-    cli.mysql_version = vec![8, 8];
-    let checked = check(&cli)?;
+    fs::write(&missing, "mysql trino")?;
+    let error = check().err().unwrap().to_string();
+    for case in ["orders", "receipt"] {
+        for image in ["mysql-8", "Trino"] {
+            assert!(
+                error.contains(&format!("sql-case:mysql/{case} ({image})")),
+                "{error}"
+            );
+        }
+    }
+    fs::write(&missing, "trino")?;
+    let error = check().err().unwrap().to_string();
+    assert!(error.contains("mysql/orders (Trino)"), "{error}");
+    assert!(!error.contains("mysql/orders (mysql-8)"), "{error}");
+
+    fs::write(&missing, "")?;
+    let checked = check()?;
     assert!(checked.shared.is_none() && checked.storage_kind.is_none());
-    assert_eq!(checked.variants["mysql"]["orders"].len(), 1);
+    let batches = crate::fixture_launch_batches(&checked.variants, &selected.requirements);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].cases["mysql"].len(), 2);
+    for case in ["mysql/orders", "mysql/receipt"] {
+        let bound = &checked.bindings[case];
+        assert_eq!(bound["mysql-8"], format!("sha256:{}", "8".repeat(64)));
+        assert_eq!(bound["trino"], format!("sha256:{}", "4".repeat(64)));
+    }
     Ok(())
 }

@@ -160,12 +160,13 @@ async fn read_catalog(
         tables
             == [
                 "flat_orders",
+                "nested_orders",
                 "orders",
                 "projected_orders",
                 "refunds",
                 "scalar_orders"
             ],
-        "unexpected table listing"
+        "unexpected table listing: {tables:?}"
     );
     ensure!(
         client.table(ctx, db, "absent").await?.is_none(),

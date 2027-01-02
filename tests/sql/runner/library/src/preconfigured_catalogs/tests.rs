@@ -113,7 +113,6 @@ rest_isolation = "mv"
     for case in ["default", "ready", "mv"] {
         let existing = requirements(case);
         assert!(!existing.requires_mysql() && existing.requires_rest());
-        assert!(existing.mysql_versions().is_empty());
     }
 }
 
