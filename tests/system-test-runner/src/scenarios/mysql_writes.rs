@@ -193,7 +193,9 @@ impl<const LINE: u8, const GTID: bool, const DML: bool, const LOGINS: bool> Scen
             );
         }
         let policy = root.join("writer.json");
-        let mut rules = json!({"tables":[
+        let mut rules = json!({
+            "system_information":[{"user":"novarocks-test","allow":["read"]}],
+            "tables":[
             {"user":"filtered","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"filter":"shop_id = 1"},
             {"user":"masked","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"columns":[{"name":"note","mask":"CAST(9 AS INTEGER)"}]},
             {"user":"reader","catalog":"writer","privileges":["SELECT"]},
@@ -478,11 +480,13 @@ impl Fixture {
                 let sql = format!("INSERT INTO writer.{db}.{table} ({cols}) VALUES ({values})");
                 let mark = self.relay.mark();
                 let deadline = cx.deadline();
+                // Inspect the complete stage before the FE can release any
+                // writer. Pausing one writer lets its peers advance or abort it.
                 let pages = self.during(
                     actor,
                     &sql,
-                    Step::Write,
-                    At::BeforePrepare,
+                    Step::AddSinkId,
+                    At::BeforeOk,
                     deadline,
                     |stage| {
                         let definition = c.rows(&format!("SHOW CREATE TABLE `{stage}`;"))?;

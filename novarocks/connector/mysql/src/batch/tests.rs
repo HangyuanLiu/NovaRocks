@@ -86,7 +86,12 @@ fn forced_text_allows_bound_null_and_only_new_text_accepts_the_value() {
         .unwrap();
     let target = Column::existing(original);
     let text = StringViewArray::from(vec![Some("123"), None]);
-    assert!(bind(&target, &text, 0).is_err());
+    let failure = bind(&target, &text, 0).unwrap_err();
+    assert_eq!(failure.kind(), Kind::Unsupported);
+    assert_eq!(
+        failure.public_failure_detail(),
+        Some("Cannot write non-NULL values to a MySQL column mapped to VARCHAR")
+    );
     assert_eq!(bind(&target, &text, 1).unwrap(), Value::NULL);
     assert_eq!(
         bind(&Column::new(ValueKind::String), &text, 0).unwrap(),

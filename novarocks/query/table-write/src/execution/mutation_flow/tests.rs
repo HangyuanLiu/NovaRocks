@@ -181,6 +181,153 @@ fn iceberg_target() -> novarocks_catalog::resolver::ResolvedTableTarget {
     }
 }
 
+// Only target admission sees which preparation the original planning pin receives.
+#[tokio::test]
+async fn row_mutation_target_requests_snapshots_only_for_file_mutations() {
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorListTablesRequest,
+        ConnectorMetadata, ConnectorNamespaceRequest, ConnectorRequestContext,
+        ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest,
+        ConnectorTableMetadata, ConnectorTablePreparationFuture, ConnectorTableRequest,
+        ConnectorTableResolution, ConnectorWriteControl,
+        keyed_dml::{CommandChoice, ConnectorKeyedDml, TableCommand},
+        read_stack::ConnectorReadSchemaCreation,
+    };
+    use novarocks_connector_types::{
+        CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
+        LocalConnectorBindingKey, PureConnectorCompileError,
+    };
+
+    struct Target {
+        key: LocalConnectorBindingKey,
+        keyed: bool,
+    }
+    impl ConnectorMetadata for Target {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.key.catalog_name
+        }
+        fn prepare_table(
+            &self,
+            request: ConnectorTableRequest,
+        ) -> ConnectorTablePreparationFuture<'_> {
+            assert!(self.keyed);
+            assert_eq!(
+                request.resolution,
+                ConnectorTableResolution::StrictBaseTable
+            );
+            Box::pin(async {
+                Err(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    "current table access denied",
+                ))
+            })
+        }
+        fn prepare_source_table(
+            &self,
+            request: ConnectorTableRequest,
+        ) -> ConnectorTablePreparationFuture<'_> {
+            assert!(!self.keyed);
+            assert_eq!(
+                request.resolution,
+                ConnectorTableResolution::StrictBaseTable
+            );
+            Box::pin(async {
+                Err(ConnectorError::new(
+                    ConnectorErrorKind::Unavailable,
+                    "snapshot inventory unavailable",
+                ))
+            })
+        }
+        fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
+            unreachable!()
+        }
+        fn table_exists(&self, _: ConnectorTableRequest) -> Result<bool, ConnectorError> {
+            unreachable!()
+        }
+        fn list_tables(
+            &self,
+            _: ConnectorListTablesRequest,
+        ) -> Result<Vec<ConnectorTableIdentity>, ConnectorError> {
+            unreachable!()
+        }
+        fn load_table(
+            &self,
+            _: ConnectorTableRequest,
+            _: &mut ConnectorReadSchemaCreation<'_>,
+        ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
+            unreachable!()
+        }
+    }
+    impl ConnectorWriteControl for Target {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
+            &self.key
+        }
+        fn keyed_dml(&self) -> Option<&dyn ConnectorKeyedDml> {
+            self.keyed.then_some(self)
+        }
+    }
+    impl ConnectorKeyedDml for Target {
+        fn command<'a>(
+            &'a self,
+            _: &'a ConnectorTableMetadata,
+            _: TableCommand,
+            _: &'a ConnectorRequestContext,
+        ) -> futures::future::BoxFuture<'a, Result<CommandChoice, ConnectorError>> {
+            unreachable!()
+        }
+        fn prepare_keyed(
+            &self,
+            _: ConnectorRowMutationPreparationRequest,
+            _: &ConnectorTableMetadata,
+            _: &[KeyedChange],
+        ) -> Result<ConnectorRowMutationPreparationOutcome, ConnectorError> {
+            unreachable!()
+        }
+    }
+
+    let target = iceberg_target();
+    let base = novarocks_catalog::test_support::test_control_binding_for(
+        CatalogName::parse(&target.catalog).unwrap(),
+        7,
+    );
+    for (keyed, expected) in [
+        (true, ConnectorErrorKind::PermissionDenied),
+        (false, ConnectorErrorKind::Unavailable),
+    ] {
+        let connector = Arc::new(Target {
+            key: LocalConnectorBindingKey {
+                catalog_name: base.descriptor().catalog_name.clone(),
+                incarnation: base.incarnation(),
+            },
+            keyed,
+        });
+        let control = ConnectorControlBinding::try_new_with_write(
+            base.descriptor().clone(),
+            base.incarnation(),
+            base.control_runtime_id(),
+            connector.clone(),
+            base.planning().clone(),
+            base.execution_distribution().clone(),
+            None,
+            Some(connector),
+        )
+        .unwrap();
+        let pin = ConnectorControlPlanningPin::new(Arc::new(control), || {});
+        let result = crate::execution::mutation_match_read::load_row_mutation_target(
+            &target,
+            pin,
+            &connector_context_for_test(),
+        )
+        .await;
+        let Err(crate::dml::error::DmlExecutionError::Application(error)) = result else {
+            panic!("expected the original connector refusal");
+        };
+        let cause = error.failure_cause().unwrap();
+        let connector = cause.downcast_ref::<ConnectorError>().unwrap();
+        assert_eq!(connector.kind(), expected);
+    }
+}
+
 #[test]
 fn mor_source_names_retain_cross_catalog_identity() {
     let target = iceberg_target();

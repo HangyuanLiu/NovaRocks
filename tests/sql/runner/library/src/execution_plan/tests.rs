@@ -224,6 +224,15 @@ fn options_that_would_misstate_the_outcome_are_refused() {
 
 #[test]
 fn native_mysql_actions_never_add_a_policy_engine_or_row_candidate() {
+    let prepare = r#"-- query 1
+-- @mysql_native={"op":"prepare","db":"case","role":"setup"}
+CREATE TABLE orders (id INT);
+-- query 2
+-- @skip_trino=target only
+SELECT 41;
+"#;
+    let plan = CasePlan::new(&steps(prepare), Mode::Verify, Some(Engine::Trino));
+    assert!(plan.engines.is_empty());
     let native = r#"-- query 1
 -- @mysql_native={"op":"read","db":"shop","role":"observer","columns":["id"],"rows":[]}
 SELECT id FROM `orders`;

@@ -60,7 +60,7 @@ DESCRIBE mysql_cached.${mysql_db}.oversize;
 
 -- query 12
 -- @only_trino=true
--- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
+-- @expect_trino_error=NOT_FOUND,USER_ERROR
 DESCRIBE mysql_cached.${mysql_db}.oversize;
 
 -- query 13

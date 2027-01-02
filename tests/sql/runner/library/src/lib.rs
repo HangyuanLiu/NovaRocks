@@ -3319,20 +3319,23 @@ fn run_case(
     let work_expired = ctx
         .control_deadline()
         .is_some_and(|deadline| Instant::now() >= deadline);
-    let mut outcome = if work_expired || dispatch.started.is_none() {
+    let skip = if work_expired {
+        Some(("fixture_work_deadline", "work deadline exhausted"))
+    } else if dispatch.started.is_none() {
+        Some(("aborted", "aborted"))
+    } else if ctx.mode == Mode::Verify && !replay::has_engine_work(&case.steps, ctx.engine) {
+        Some(("no_engine_steps", "no steps for the selected engine"))
+    } else {
+        None
+    };
+    let mut outcome = if let Some((_, reason)) = skip {
         CaseOutcome {
             case_id: case.case_id.clone(),
             status: CaseStatus::Skipped,
             elapsed: Duration::ZERO,
             log: format!(
-                "[{}] {} {} before case start\n",
-                ctx.suite_name,
-                case.case_id,
-                if work_expired {
-                    "work deadline exhausted"
-                } else {
-                    "aborted"
-                },
+                "[{}] {} {reason} before case start\n",
+                ctx.suite_name, case.case_id,
             ),
         }
     } else {
@@ -3429,12 +3432,7 @@ fn run_case(
     evidence.finish_case(outcome.status == CaseStatus::Fail);
     evidence.schedule = Some(dispatch.complete(finished));
     if let Some(recorder) = &ctx.results {
-        recorder.case(
-            case,
-            &outcome,
-            &evidence,
-            work_expired.then_some("fixture_work_deadline"),
-        );
+        recorder.case(case, &outcome, &evidence, skip.map(|(code, _)| code));
     }
     outcome
 }

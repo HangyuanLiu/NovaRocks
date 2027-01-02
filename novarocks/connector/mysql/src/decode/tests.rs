@@ -119,6 +119,35 @@ fn exact_numbers_bits_and_json() {
 }
 
 #[test]
+fn only_designated_conversion_errors_publish_a_static_reason() {
+    let date = column("date", "date")
+        .bind(parse(&[]).unwrap().types, &Default::default(), false)
+        .unwrap()
+        .unwrap();
+    let time = bind("time", "time(6)");
+    for (failure, reason) in [
+        (
+            decimal::coefficient("12.01", 38, 0, "UNNECESSARY").unwrap_err(),
+            "MySQL decimal rounding necessary",
+        ),
+        (
+            decode(&time, Value::Time(true, 0, 1, 0, 0, 0)).unwrap_err(),
+            "MySQL TIME outside time of day",
+        ),
+        (
+            decode(&date, Value::Date(0, 0, 0, 0, 0, 0, 0)).unwrap_err(),
+            "MySQL zero date cannot be converted",
+        ),
+    ] {
+        assert_eq!(failure.kind(), ConnectorErrorKind::CorruptData);
+        assert_eq!(failure.public_failure_detail(), Some(reason));
+    }
+    let invalid = decode(&date, Value::Date(2026, 2, 30, 0, 0, 0, 0)).unwrap_err();
+    assert_eq!(invalid.kind(), ConnectorErrorKind::CorruptData);
+    assert_eq!(invalid.public_failure_detail(), None);
+}
+
+#[test]
 fn calendar_and_clock_boundaries() {
     let time = bind("time", "time(6)");
     for (neg, days) in [(true, 0), (false, 1)] {

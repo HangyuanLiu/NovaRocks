@@ -17,7 +17,7 @@
 
 //! The binary protocol carries DECIMAL as ASCII. Discarded digits can
 //! exceed i128, even when the rounded coefficient fits.
-use super::{Error, invalid};
+use super::{Error, invalid, public_conversion_error};
 
 pub(super) fn coefficient(text: &str, precision: u8, scale: u8, mode: &str) -> Result<i128, Error> {
     let negative = text.starts_with('-');
@@ -55,7 +55,9 @@ pub(super) fn coefficient(text: &str, precision: u8, scale: u8, mode: &str) -> R
             "DOWN" => false,
             "CEILING" => !negative,
             "FLOOR" => negative,
-            "UNNECESSARY" => return Err(invalid("MySQL decimal rounding necessary")),
+            "UNNECESSARY" => {
+                return Err(public_conversion_error("MySQL decimal rounding necessary"));
+            }
             _ => return Err(invalid("Unknown MySQL decimal rounding mode")),
         };
         if increment {

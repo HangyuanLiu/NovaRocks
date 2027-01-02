@@ -142,6 +142,69 @@ fn full_group_then_null_ordering() {
     assert!(sql.ends_with("ORDER BY ISNULL(t0.c1) DESC, t0.c1 DESC LIMIT 2"));
 }
 #[test]
+fn count_over_join_keeps_the_sql_placeholder_private() {
+    let t = table();
+    let key = Key(t.id, Some(1));
+    let types = [ty()];
+    let estimate = RelationEstimate::default();
+    let input = || Input {
+        table: &t,
+        columns: vec![&key],
+        types: &types,
+        estimate: &estimate,
+    };
+    let right = RelationExpression {
+        expression: S::Input {
+            side: 1,
+            position: 0,
+        },
+        value_type: ty(),
+    };
+    let join = RelationProposal {
+        operation: Operation::Join {
+            kind: RelationJoin::Inner,
+            on: vec![RelationExpression {
+                value_type: FunctionValueType::new(T::Boolean, false),
+                expression: S::Equal(Box::new(field(0)), Box::new(right)),
+            }],
+            outputs: vec![],
+        },
+        outputs: vec![],
+        output_estimate: RelationEstimate::default(),
+    };
+    let mut settings = parse(&[]).unwrap().pushdown;
+    let inputs = [input(), input()];
+    assert!(apply(&inputs, &join, settings).unwrap().is_none());
+    settings.strategy = "EAGER";
+    let joined = apply(&inputs, &join, settings).unwrap().unwrap();
+    assert!(joined.columns.is_empty() && joined.types.is_empty());
+
+    let source = Input {
+        table: &joined.table,
+        columns: joined.columns.iter().collect(),
+        types: &joined.types,
+        estimate: &joined.estimate,
+    };
+    let aggregate = RelationProposal {
+        operation: Operation::Aggregate {
+            keys: vec![],
+            outputs: vec![RelationAggregateOutput::Function {
+                name: "count".into(),
+                arguments: vec![],
+                overflow: ReportError,
+            }],
+        },
+        outputs: vec![FunctionValueType::new(T::Int64, false)],
+        output_estimate: RelationEstimate::default(),
+    };
+    let count = apply(&[source], &aggregate, settings).unwrap().unwrap();
+    assert_eq!(count.columns.len(), 1);
+    let sql = count.table.plan.unwrap().query().finish().0;
+    assert!(sql.starts_with("SELECT COUNT(*) AS c0 FROM (SELECT 1 AS c0 FROM ("));
+    assert!(sql.contains(" INNER JOIN ") && sql.contains(" ON (t0.c0 = t1.c0)"));
+}
+
+#[test]
 fn automatic_join_needs_three_real_sizes() {
     let e = |bytes| RelationEstimate {
         bytes: Some(bytes),

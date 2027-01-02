@@ -152,6 +152,7 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
         fs::write(
             &rules,
             serde_json::to_vec(&json!({
+                "system_information":[{"user":"novarocks-test","allow":["read"]}],
                 "functions":[{"user":"masked_reader","function":"query","privileges":[]},{"privileges":["EXECUTE"]}],
                 "procedures":[{"user":"masked_reader","privileges":[]},{"privileges":["EXECUTE"]}],
                 "tables":[
