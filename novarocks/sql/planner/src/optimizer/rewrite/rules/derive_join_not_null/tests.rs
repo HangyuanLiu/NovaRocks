@@ -195,9 +195,11 @@ fn filtered_scan_opt(arena: &mut ScalarArena, alias: &str, id: u32) -> OptExpr {
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )
     .unwrap();
-    wrap_not_null(
+    let predicate =
+        is_not_null(arena, operand, crate::optimizer::test_optimizer_control()).unwrap();
+    wrap_remaining_filter_opt_scalar(
         scan_opt(alias, alias, &[("k", id, true)]),
-        vec![operand],
+        vec![predicate],
         arena,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )
@@ -239,6 +241,21 @@ fn pushed_not_null_below_inner_join_is_visible_to_outer_derivation() {
     ));
 }
 
+fn non_null_columns(tree: &OptExpr, arena: &mut ScalarArena) -> HashSet<ColumnId> {
+    use crate::optimizer::rewrite::rules::predicate_pushdown::row_guarantee::guaranteed_predicates;
+    guaranteed_predicates(arena, tree, crate::optimizer::test_optimizer_control())
+        .unwrap()
+        .into_iter()
+        .filter_map(|term| match arena.node(term) {
+            ScalarNode::IsNull {
+                child,
+                negated: true,
+            } => crate::optimizer::scalar_expr::column_id(arena, *child),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn projected_predicate_facts_follow_exact_alias_ids_only() {
     let mut arena = ScalarArena::new();
@@ -276,7 +293,7 @@ fn projected_predicate_facts_follow_exact_alias_ids_only() {
         vec![source],
     );
     assert_eq!(
-        spine_not_null(&projected, &arena),
+        non_null_columns(&projected, &mut arena),
         HashSet::from([ColumnId::new_for_test(11)])
     );
 }
@@ -302,7 +319,7 @@ fn outer_join_null_extension_does_not_inherit_filtered_side_facts() {
             )),
         );
         assert_eq!(
-            spine_not_null(&joined, &arena),
+            non_null_columns(&joined, &mut arena),
             expected.into_iter().map(ColumnId::new_for_test).collect(),
             "{kind:?} must discard facts for null-extended output values"
         );
@@ -602,4 +619,61 @@ fn non_equi_and_missing_condition_skipped() {
             RewriteResult::Unchanged
         ));
     }
+}
+
+#[test]
+fn pushed_non_null_on_aligned_union_columns_settles_after_one_round() {
+    use crate::optimizer::operator::UnionOp;
+    use crate::optimizer::rewrite::rules::predicate_pushdown::{
+        push_to_scan::PushDownPredicateScan, push_to_set_operation::PushDownPredicateSetOperation,
+    };
+    use crate::optimizer::rewrite::tree::rewrite_with_rule;
+    let mut arena = ScalarArena::new();
+    let column = |id, data_type| OutputColumn {
+        column_id: ColumnId::new_for_test(id),
+        name: "k".into(),
+        value_type: novarocks_scalar_types::FunctionValueType::new(data_type, true),
+        is_internal: false,
+    };
+    let narrow = column(3, DataType::Int16);
+    let mut branch = scan_opt("b", "b", &[("k", 3, true)]);
+    let Operator::LogicalScan(source) = &mut branch.op else {
+        unreachable!()
+    };
+    source.columns[0] = narrow.clone();
+    source.table.columns[0].data_type = DataType::Int16;
+    let union = OptExpr::new(
+        Operator::LogicalUnion(UnionOp {
+            all: true,
+            output_columns: vec![column(1, DataType::Int32)],
+            child_output_columns: vec![vec![column(2, DataType::Int32)], vec![narrow]],
+        }),
+        vec![scan_opt("a", "a", &[("k", 2, true)]), branch],
+    );
+    let joined = join_opt(
+        &mut arena,
+        JoinKind::Inner,
+        union,
+        scan_opt("r", "r", &[("k", 4, false)]),
+        Some(eq_expr(
+            col_typed("u", "k", 1, true),
+            col_typed("r", "k", 4, false),
+        )),
+    );
+    let mut ctx = make_ctx(arena);
+    let RewriteResult::Changed(plan) = DeriveJoinNotNullPredicate.apply(joined, &mut ctx).unwrap()
+    else {
+        panic!("expected a non-null requirement")
+    };
+    let (plan, moved) = rewrite_with_rule(plan, &PushDownPredicateSetOperation, &mut ctx).unwrap();
+    assert!(moved);
+    let (plan, moved) = rewrite_with_rule(plan, &PushDownPredicateScan, &mut ctx).unwrap();
+    assert!(moved);
+    for branch in &plan.left().children {
+        assert!(matches!(&branch.op,Operator::LogicalScan(scan) if scan.predicates.len()==1));
+    }
+    assert!(matches!(
+        DeriveJoinNotNullPredicate.apply(plan, &mut ctx).unwrap(),
+        RewriteResult::Unchanged
+    ));
 }

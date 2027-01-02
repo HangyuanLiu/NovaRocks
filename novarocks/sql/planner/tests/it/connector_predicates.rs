@@ -75,7 +75,7 @@ fn compile_with(
     authors: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     fold: bool,
     disable_calendar: bool,
-    mut answer: impl FnMut(&ConnectorReadNeed) -> Option<Answer>,
+    answer: impl FnMut(&ConnectorReadNeed) -> Option<Answer>,
 ) -> SqlCompletedPlan {
     let control = SqlCompileControl::unbounded();
     let mut session = crate::fixtures::session(Default::default(), fold);
@@ -93,6 +93,17 @@ fn compile_with(
         session,
         &control,
     );
+    finish_read(request, control, fields, None, answer)
+}
+
+pub(super) fn finish_read(
+    request: novarocks_sql::compiler::SqlFinalPlanCompileRequest,
+    control: SqlCompileControl,
+    fields: &[ColumnDef],
+    policy: Option<&str>,
+    mut answer: impl FnMut(&ConnectorReadNeed) -> Option<Answer>,
+) -> SqlCompletedPlan {
+    use novarocks_sql::compiler::{RelationPolicyFacts, SelectedPolicy};
     let mut progress =
         SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap();
     let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
@@ -106,6 +117,18 @@ fn compile_with(
                 needs
                     .iter()
                     .map(|need| {
+                        if need.policy_request().is_some() {
+                            return CatalogRelationFact::policies(
+                                need,
+                                RelationPolicyFacts {
+                                    filters: vec![SelectedPolicy {
+                                        sql: policy.expect("expected a policy").into(),
+                                        subject: None,
+                                    }],
+                                    ..Default::default()
+                                },
+                            );
+                        }
                         let relation = need.relation();
                         let table = materialize_connector_read_table(ConnectorReadTableFacts {
                             catalog: relation.catalog.clone(),
@@ -124,10 +147,22 @@ fn compile_with(
                             planning_facts: ConnectorTablePlanningFacts::empty(),
                         })
                         .unwrap();
-                        CatalogRelationFact::resolved(need, table.into_resolved_table()).unwrap()
+                        let mut fact =
+                            CatalogRelationFact::resolved(need, table.into_resolved_table())
+                                .unwrap();
+                        if policy.is_some() {
+                            fact.request_read_policies(
+                                novarocks_connector_types::ConnectorIdentity::new("reader", vec![])
+                                    .unwrap(),
+                            );
+                        }
+                        fact
                     })
                     .collect(),
             ),
+            SqlNeedBatch::RelationAccess { id, .. } if policy.is_some() => {
+                SqlFactBatch::RelationAccess(*id)
+            }
             SqlNeedBatch::Statistics(needs) => SqlFactBatch::Statistics(
                 needs
                     .iter()

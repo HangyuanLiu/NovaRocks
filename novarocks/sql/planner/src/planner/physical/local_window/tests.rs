@@ -393,18 +393,27 @@ fn unpartitioned_order_uses_an_existing_single_stream_prefix() {
 }
 
 #[test]
-fn unsafe_filter_or_computed_intermediate_projection_cannot_bound_the_counter() {
-    for sql in [
-        "SELECT rn FROM (SELECT a, row_number() OVER (PARTITION BY b) rn FROM t) s
+fn rank_limits_use_independent_conjuncts_but_cannot_skip_a_fallible_projection() {
+    for (sql, limit) in [
+        (
+            "SELECT rn FROM (SELECT a, row_number() OVER (PARTITION BY b) rn FROM t) s
             WHERE rn <= 2 AND 6 / a > 0",
-        "SELECT rn, x FROM (SELECT 6 / a x, row_number() OVER (PARTITION BY b) rn FROM t) s
+            Some(2),
+        ),
+        (
+            "SELECT rn, x FROM (SELECT 6 / a x, row_number() OVER (PARTITION BY b) rn FROM t) s
             WHERE rn <= 2",
-        "SELECT rn FROM (SELECT row_number() OVER (PARTITION BY b) rn FROM t) s
+            None,
+        ),
+        (
+            "SELECT rn FROM (SELECT row_number() OVER (PARTITION BY b) rn FROM t) s
             WHERE rn <= 2 AND random() < 0.5",
+            Some(2),
+        ),
     ] {
         let tree = plan(sql, 4, true);
         let action = windows(&tree)[0];
-        assert_eq!(action.row_number.unwrap().limit, None, "{sql}");
+        assert_eq!(action.row_number.unwrap().limit, limit, "{sql}");
     }
 }
 

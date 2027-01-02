@@ -68,7 +68,9 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
         RewriteStage::new(
             "PredicatePushdownPreJoin",
             RewritePhase::StructuralRewrite,
-            rules::predicate_pushdown_rules(),
+            rules::predicate_pushdown::with_join_rule(
+                rules::predicate_pushdown::push_to_join::PushDownPredicateJoin::BeforeReorder,
+            ),
         )
         .after_window_pruning(),
         // The second pushdown places the conditions of the new join order.

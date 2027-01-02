@@ -34,6 +34,8 @@ fn unnest_preserves_input_filters_including_on_a_left_join() {
 
 #[test]
 fn every_branch_reads_its_own_position_and_type() {
+    // Fixture scans accept exact typed domains. Keep an INTEGER literal
+    // against the BIGINT result so both branch comparisons stay visible.
     for op in [
         "UNION ALL",
         "UNION",
@@ -44,7 +46,7 @@ fn every_branch_reads_its_own_position_and_type() {
     ] {
         let sql = format!(
             "SELECT x FROM (SELECT k AS y, CAST(v AS integer) AS x FROM fixture.source \
-             {op} SELECT v, k FROM fixture.source) t WHERE x = 3000000000"
+             {op} SELECT v, k FROM fixture.source) t WHERE x = 7"
         );
         assert_eq!(scans(&sql), [1, 1], "{sql}");
     }
@@ -78,15 +80,15 @@ fn independent_group_keys_reach_scans_without_filtering_subtotals() {
             1,
         ),
         (
-            "SELECT j,n FROM (SELECT dt,json_parse(dt) j,count(*) n FROM fixture.source GROUP BY dt,json_parse(dt)) g WHERE dt IS NOT NULL",
+            "SELECT j,n FROM (SELECT dt,json_parse(dt) j,count(*) n FROM fixture.source GROUP BY dt,json_parse(dt)) g WHERE dt = '7'",
             1,
         ),
         (
-            "SELECT s FROM (SELECT dt,sum(random()) s FROM fixture.source GROUP BY dt) g WHERE dt IS NOT NULL",
+            "SELECT s FROM (SELECT dt,sum(random()) s FROM fixture.source GROUP BY dt) g WHERE dt = '7'",
             1,
         ),
         (
-            "SELECT n FROM (SELECT dt,k,count(*) n FROM fixture.source GROUP BY GROUPING SETS ((dt,k),(dt))) g WHERE k IS NULL AND dt IS NOT NULL",
+            "SELECT n FROM (SELECT dt,k,count(*) n FROM fixture.source GROUP BY GROUPING SETS ((dt,k),(dt))) g WHERE k IS NULL AND dt = '7'",
             1,
         ),
         (
@@ -94,7 +96,7 @@ fn independent_group_keys_reach_scans_without_filtering_subtotals() {
             0,
         ),
         (
-            "SELECT dt,count(*) FROM fixture.source GROUP BY GROUPING SETS ((dt),()) HAVING dt IS NOT NULL",
+            "SELECT dt,count(*) FROM fixture.source GROUP BY GROUPING SETS ((dt),()) HAVING dt = '7'",
             0,
         ),
         ("SELECT count(*) FROM fixture.source HAVING false", 0),

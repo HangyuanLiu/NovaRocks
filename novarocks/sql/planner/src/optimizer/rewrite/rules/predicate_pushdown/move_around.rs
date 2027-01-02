@@ -18,6 +18,7 @@
 use crate::compiler::SqlCompileError;
 use std::collections::HashSet;
 
+use super::row_guarantee::guaranteed_predicates;
 use crate::column_id::ColumnId;
 use crate::common::JoinKind;
 use crate::optimizer::operator::{FilterOp, LogicalJoinOp, Operator};
@@ -32,7 +33,6 @@ use crate::optimizer::rewrite::rules::predicate_pushdown::predicate_group::{
     PredicateGroup, PredicateOrigin,
 };
 use crate::optimizer::rewrite::rules::utils::collect_output_ids_opt;
-use crate::optimizer::scalar::ScalarArena;
 use crate::optimizer::scalar_expr;
 
 pub(crate) struct JoinPredicateMoveAround;
@@ -101,8 +101,17 @@ impl LogicalRewriteRule for JoinPredicateMoveAround {
             PredicateGroup::from_predicate(&arena, condition_id, PredicateOrigin::JoinCondition);
 
         let mut child_groups = Vec::new();
-        collect_child_predicate_groups(&left, &mut child_groups, &arena);
-        collect_child_predicate_groups(&right, &mut child_groups, &arena);
+        for input in [&left, &right] {
+            for predicate in guaranteed_predicates(&mut arena, input, &ctx.control_view())? {
+                if super::key_allows(&arena, predicate) {
+                    child_groups.extend(PredicateGroup::from_predicate(
+                        &arena,
+                        predicate,
+                        PredicateOrigin::Filter,
+                    ));
+                }
+            }
+        }
 
         let derived = derive_inner_join_predicates(
             ctx.function_catalog(),
@@ -197,55 +206,6 @@ fn classify_group_side(
         (true, false) => Some(ChildSide::Left),
         (false, true) => Some(ChildSide::Right),
         _ => None,
-    }
-}
-
-fn collect_child_predicate_groups(
-    expr: &OptExpr,
-    out: &mut Vec<PredicateGroup>,
-    arena: &ScalarArena,
-) {
-    match &expr.op {
-        Operator::LogicalFilter(filter) => {
-            out.extend(PredicateGroup::from_predicate(
-                arena,
-                filter.predicate,
-                PredicateOrigin::Filter,
-            ));
-            if !expr.children.is_empty() {
-                collect_child_predicate_groups(expr.unary_input(), out, arena);
-            }
-        }
-        Operator::LogicalScan(scan) => {
-            for &pred_id in &scan.predicates {
-                out.extend(PredicateGroup::from_predicate(
-                    arena,
-                    pred_id,
-                    PredicateOrigin::Filter,
-                ));
-            }
-        }
-        Operator::LogicalProject(_) | Operator::LogicalSort(_) | Operator::LogicalLimit(_) => {
-            if !expr.children.is_empty() {
-                collect_child_predicate_groups(expr.unary_input(), out, arena);
-            }
-        }
-        Operator::LogicalJoin(join)
-            if matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) =>
-        {
-            if let Some(cond_id) = join.condition {
-                out.extend(PredicateGroup::from_predicate(
-                    arena,
-                    cond_id,
-                    PredicateOrigin::JoinCondition,
-                ));
-            }
-            if expr.children.len() >= 2 {
-                collect_child_predicate_groups(expr.left(), out, arena);
-                collect_child_predicate_groups(expr.right(), out, arena);
-            }
-        }
-        _ => {}
     }
 }
 

@@ -678,3 +678,95 @@ fn constant_already_below_every_side_of_a_nested_join_is_not_derived_again() {
         RewriteResult::Unchanged
     ));
 }
+
+#[test]
+fn equality_pushed_into_every_union_branch_is_not_inferred_again() {
+    use crate::optimizer::operator::UnionOp;
+    let mut arena = ScalarArena::new();
+    let union = OptExpr::new(
+        Operator::LogicalUnion(UnionOp {
+            all: true,
+            output_columns: vec![output_col("x", 11), output_col("y", 12)],
+            child_output_columns: vec![
+                vec![output_col("a", 1), output_col("b", 2)],
+                vec![output_col("c", 3), output_col("d", 4)],
+            ],
+        }),
+        vec![
+            make_scan("a", &[("a", 1), ("b", 2)]),
+            make_scan("b", &[("c", 3), ("d", 4)]),
+        ],
+    );
+    let joined = make_inner_join(
+        &mut arena,
+        and(
+            eq(col_expr("u", "x", 11), col_expr("r", "k", 5)),
+            eq(col_expr("u", "y", 12), col_expr("r", "k", 5)),
+        ),
+        union,
+        make_scan("r", &[("k", 5)]),
+    );
+    let mut ctx = make_ctx(arena);
+    let plan = propagate(joined, &mut ctx);
+    let mut scans = Vec::new();
+    scan_predicates(&plan, &mut scans);
+    assert_eq!(
+        scans.iter().map(|s| s.predicates.len()).collect::<Vec<_>>(),
+        [1, 1, 0]
+    );
+    assert_settled(&plan, &mut ctx);
+}
+
+#[test]
+fn equality_inlined_into_a_fallible_projection_is_already_installed() {
+    use crate::optimizer::operator::{ProjectOp, ScalarProjectItem};
+    let mut arena = ScalarArena::new();
+    let quotient = crate::common::binary_operator::test_operator(
+        crate::common::BinOp::Div,
+        int_lit(10),
+        col_expr("t", "a", 1),
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    );
+    let items = [(quotient, "x", 11), (col_expr("t", "b", 2), "y", 12)]
+        .into_iter()
+        .map(|(expr, name, id)| ScalarProjectItem {
+            expr: intern_typed(
+                &mut arena,
+                &expr,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
+            output_name: name.into(),
+            output_column_id: col_id(id),
+            expr_display: None,
+        })
+        .collect();
+    let project = OptExpr::new(
+        Operator::LogicalProject(ProjectOp {
+            items,
+            output_qualifier: None,
+        }),
+        vec![make_scan("t", &[("a", 1), ("b", 2)])],
+    );
+    let join = make_inner_join(
+        &mut arena,
+        and(
+            eq(col_expr("p", "x", 11), col_expr("r", "k", 3)),
+            eq(col_expr("p", "y", 12), col_expr("r", "k", 3)),
+        ),
+        project,
+        make_scan("r", &[("k", 3)]),
+    );
+    let mut ctx = make_ctx(arena);
+    let plan = propagate(join, &mut ctx);
+    let mut scans = Vec::new();
+    scan_predicates(&plan, &mut scans);
+    assert_eq!(scans[0].predicates.len(), 1);
+    let arena = ctx.scalar_arena();
+    assert!(
+        guaranteed_predicates(&mut arena.borrow_mut(), plan.left(), &ctx.control_view())
+            .unwrap()
+            .is_empty()
+    );
+    assert_settled(&plan, &mut ctx);
+}

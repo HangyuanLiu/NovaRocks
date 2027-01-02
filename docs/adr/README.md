@@ -614,7 +614,8 @@ code-anchors:
 - [ADR-0398](ADR-0398-compute-materialized-views-as-their-owners.md) — 物化视图如何授权创建、读取、转让、私有表和改写（active，部分替代 ADR-0362 和 ADR-0369，裁决 1 的刷新身份与裁决 2 由 ADR-0407 替代，裁决 6 的候选资格由 ADR-0420 替代）
 - [ADR-0390](ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md) — 深表达式为何不设层数和数量上限，怎样防止栈溢出和重复展开，规划时间怎样限制（active，部分替代 ADR-0153 的表达式节点数与深度限制）
 - [ADR-0382](ADR-0382-bind-function-preimages-and-decide-scan-residuals-in-fe.md) — 选中重载如何提供原像，TRY 内何时能改写，FE 如何决定扫描残式（active，部分替代 ADR-0327 的 R1、R3 和读取与变更条款）
-- [ADR-0327](ADR-0327-separate-predicate-movement-from-scan-constraints.md) — 谓词移动、求值需求、必要扫描域及 runtime filter 放置（active，普通位置的两类报错例外、读取撤除及物理包变更见 ADR-0382，内连接之间的投影见 ADR-0393）（[ADR-0473](ADR-0473-plan-subqueries-at-their-consuming-relation.md) 部分替代，保留谓词移动与扫描域规则）（没人读取的标量子查询的行数断言由 [ADR-0478](ADR-0478-plan-only-subqueries-whose-results-are-read.md) 部分替代）
+- [ADR-0327](ADR-0327-separate-predicate-movement-from-scan-constraints.md) — 谓词移动、求值需求、必要扫描域及 runtime filter 放置（active，普通位置的两类报错例外、读取撤除及物理包变更见 ADR-0382，内连接之间的投影见 ADR-0393）（[ADR-0473](ADR-0473-plan-subqueries-at-their-consuming-relation.md) 部分替代，保留谓词移动与扫描域规则）（没人读取的标量子查询的行数断言由 [ADR-0478](ADR-0478-plan-only-subqueries-whose-results-are-read.md) 部分替代）（普通条件移动见 ADR-0505）
+- [ADR-0505](ADR-0505-move-filters-by-input-and-determinism.md) — 过滤如何穿过投影、窗口、集合运算、聚合和连接，哪些错误可能提前出现（active，部分替代 ADR-0327 裁决 3 的 R3）
 - [ADR-0374](ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md) — SQL 补全按请求身份和语义校验，MV 在核验后按身份去重（active，部分替代 ADR-0338 第 4 条）
 - [ADR-0369](ADR-0369-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，刷新入口与物化视图限制由 ADR-0398 替代）
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）

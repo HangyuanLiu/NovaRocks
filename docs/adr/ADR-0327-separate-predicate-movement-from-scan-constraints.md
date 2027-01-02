@@ -12,12 +12,14 @@ partially-superseded-by:
     scope: "Decision 4 on the separate floating member operator and the interpretation of membership UNKNOWN. Predicate movement and scan constraints remain in force."
   - id: ADR-0478
     scope: "Rule R5 for the row-count assertion of a scalar subquery whose result nobody reads. Every other rule remains in force."
+  - id: ADR-0505
+    scope: "Decision 3, R3, for movement of ordinary filter terms. Matching conditions, partition limits and inference retain separate checks."
 date: 2026-12-13
 provenance:
   - "design: NovaRocks/workflow/specs/2026-12-12-spd-01-trino-error-semantics-and-recursive-domain-extraction-design.md (v2, 7300a436c0cb702046cd9ec71043ff3d873a4f64)"
 code-anchors:
   - "novarocks/sql/planner/src/analysis/scalar_effects.rs (ScalarEffects)"
-  - "novarocks/sql/planner/src/optimizer/rewrite/rules/predicate_pushdown/mod.rs (can_move_filter)"
+  - "novarocks/sql/planner/src/optimizer/rewrite/rules/predicate_pushdown/mod.rs (can_pass)"
   - "novarocks/sql/planner/src/optimizer/cascades_rules/implement.rs (ordinary_hash_condition)"
   - "novarocks/sql/planner/src/planner/physical/runtime_filter_placement.rs (push_probe_down)"
   - "novarocks/sql/planner/src/compiler/completion_predicate.rs (lower_provider_conjunction)"

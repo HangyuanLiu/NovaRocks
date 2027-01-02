@@ -106,6 +106,16 @@ impl LogicalRewriteRule for PushDownPredicateProject {
             }
             _ => None,
         };
+        // A derived table renames UNION ALL outputs with a column-only
+        // projection. This does not change occurrences or evaluate values.
+        let forwards_union_all = matches!(&project_input.op, Operator::LogicalUnion(set) if set.all)
+            && proj
+                .items
+                .iter()
+                .all(|item| scalar_expr::column_id(&arena, item.expr).is_some());
+        let movable = |effects: crate::analysis::scalar_effects::ScalarEffects| {
+            super::can_pass(effects) || (forwards_union_all && !effects.has_internal_assertion)
+        };
         let bindings = project_bindings(&arena, &proj.items, &project_input);
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(&arena, filter.predicate, &mut conjuncts);
@@ -113,9 +123,9 @@ impl LogicalRewriteRule for PushDownPredicateProject {
         let mut remaining = Vec::new();
 
         for conjunct in conjuncts {
-            if super::can_pass(arena.effects(conjunct))
+            if movable(arena.effects(conjunct))
                 && let Some(rewritten) = inline_predicate(&mut arena, conjunct, &bindings, ctx)?
-                && super::can_pass(arena.effects(rewritten))
+                && movable(arena.effects(rewritten))
                 && protected_window.is_none_or(|window| {
                     scalar_expr::all_column_refs_match(&arena, rewritten, |id, _| {
                         !window

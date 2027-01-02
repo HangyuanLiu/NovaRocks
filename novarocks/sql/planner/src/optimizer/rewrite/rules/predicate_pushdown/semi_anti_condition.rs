@@ -104,13 +104,6 @@ impl LogicalRewriteRule for PushSemiAntiRightOnlyCondition {
         let arena_rc = ctx.scalar_arena();
         let mut arena = arena_rc.borrow_mut();
 
-        // A retained right row in RightAnti can only be removed by an
-        // actual match. On the admitted sides, filtering changes which pairs
-        // reach ON, so preserve the full condition if any part can expose
-        // errors or observe the original pair domain.
-        if !arena.effects(cond_id).can_share() {
-            return Ok(RewriteResult::Unchanged);
-        }
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(&arena, cond_id, &mut conjuncts);
         let mut right_ids = collect_output_ids_opt(&right);
@@ -126,7 +119,10 @@ impl LogicalRewriteRule for PushSemiAntiRightOnlyCondition {
                 classify_right_only_by_column_ids(conj, &left_ids, &right_ids, &arena)
                     .unwrap_or(false);
 
-            if is_right_only {
+            // EXISTS still has a matching condition. A right-only
+            // conjunct must not raise an error on a previously unmatched row.
+            let effects = arena.effects(conj);
+            if is_right_only && super::can_pass(effects) && !effects.may_fail() {
                 push_to_right.push(conj);
             } else {
                 keep_in_condition.push(conj);
@@ -156,7 +152,7 @@ impl LogicalRewriteRule for PushSemiAntiRightOnlyCondition {
         let mut result = OptExpr::new(
             Operator::LogicalJoin(LogicalJoinOp {
                 output_columns: join.output_columns.clone(),
-                naa_author: None,
+                naa_author: join.naa_author,
                 join_type: join.join_type,
                 condition: new_condition,
             }),

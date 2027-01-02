@@ -218,6 +218,8 @@ WITH SESSION enable_dynamic_filtering = false SELECT 1;
 
 ## 行过滤与列掩码
 
+建议行过滤条件只引用本表的列并使用确定性函数。优化器会分别移动策略条件和用户条件。如果策略依赖子查询或使用 `random()` 等不确定函数，用户的表达式可能先执行。此时，即使某行不会返回给用户，转换失败的错误信息也可能包含该行的值。
+
 把下面的片段合并到 Iceberg Catalog 的 FILE 规则中。系统级 file 也支持相同字段，可以额外用 `catalog` 限定实例。
 
 ```json

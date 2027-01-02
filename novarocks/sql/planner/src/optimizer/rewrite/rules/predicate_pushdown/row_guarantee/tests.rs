@@ -254,7 +254,7 @@ fn projection_renames_what_its_input_guarantees() {
     let mut arena = ScalarArena::new();
     let equal = columns_equal(&mut arena, 1, 2);
     let constant = column_is(&mut arena, 1, 7);
-    let items = [(1, 11), (2, 12), (3, 13)]
+    let items = [(1, 11), (2, 12), (3, 13), (1, 14)]
         .into_iter()
         .map(|(source, target)| ScalarProjectItem {
             expr: column(&mut arena, source, DataType::Int64),
@@ -274,6 +274,10 @@ fn projection_renames_what_its_input_guarantees() {
     assert!(guarantees(&mut arena, &plan, renamed));
     let renamed = column_is(&mut arena, 11, 7);
     assert!(guarantees(&mut arena, &plan, renamed));
+    let other_alias = column_is(&mut arena, 14, 7);
+    let available = facts(&mut arena, &plan);
+    assert!(available.contains(&renamed));
+    assert!(available.contains(&other_alias));
     let unrelated = columns_equal(&mut arena, 11, 13);
     assert!(!guarantees(&mut arena, &plan, unrelated));
     assert!(
@@ -318,6 +322,7 @@ fn fallible_term_is_never_reported_as_guaranteed() {
     let risky = compare(&mut arena, BinOp::Gt, quotient, ten);
     let plan = scan(&[1], vec![risky]);
     assert!(!guarantees(&mut arena, &plan, risky));
+    assert!(facts(&mut arena, &plan).is_empty());
 }
 
 fn selected_text(arena: &mut ScalarArena, values: Vec<&str>, ordinal: u32) -> ScalarId {
@@ -417,4 +422,190 @@ fn control_failure_while_renaming_a_term_is_returned_at_every_checkpoint() {
             assert_eq!(*control.trace.lock().unwrap(), trace[..=index]);
         }
     }
+}
+
+fn facts(arena: &mut ScalarArena, tree: &OptExpr) -> Vec<ScalarId> {
+    guaranteed_predicates(arena, tree, crate::optimizer::test_optimizer_control()).unwrap()
+}
+
+#[test]
+fn set_operations_require_all_any_or_only_the_left_branch() {
+    use crate::optimizer::operator::{ExceptOp, IntersectOp, UnionOp};
+    let mut arena = ScalarArena::new();
+    let [left, right, wanted] = [1, 2, 3].map(|n| column_is(&mut arena, n, 7));
+    let outputs = vec![output(3, DataType::Int64)];
+    let branches = vec![
+        vec![output(1, DataType::Int64)],
+        vec![output(2, DataType::Int64)],
+    ];
+    for all in [true, false] {
+        for l in [false, true] {
+            for r in [false, true] {
+                let children = vec![
+                    scan(&[1], l.then_some(left).into_iter().collect()),
+                    scan(&[2], r.then_some(right).into_iter().collect()),
+                ];
+                for (op, expected) in [
+                    (
+                        Operator::LogicalUnion(UnionOp {
+                            all,
+                            output_columns: outputs.clone(),
+                            child_output_columns: branches.clone(),
+                        }),
+                        l && r,
+                    ),
+                    (
+                        Operator::LogicalIntersect(IntersectOp {
+                            all,
+                            output_columns: outputs.clone(),
+                            child_output_columns: branches.clone(),
+                        }),
+                        l || r,
+                    ),
+                    (
+                        Operator::LogicalExcept(ExceptOp {
+                            all,
+                            output_columns: outputs.clone(),
+                            child_output_columns: branches.clone(),
+                        }),
+                        l,
+                    ),
+                ] {
+                    let tree = OptExpr::new(op, children.clone());
+                    assert_eq!(guarantees(&mut arena, &tree, wanted), expected);
+                    assert_eq!(
+                        facts(&mut arena, &tree),
+                        expected.then_some(wanted).into_iter().collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sign_sensitive_condition_on_the_right_is_not_an_intersection_fact() {
+    use crate::optimizer::operator::IntersectOp;
+    let mut arena = ScalarArena::new();
+    let one = arena.intern(
+        ScalarNode::Literal(HashableLiteral(LiteralValue::Float(1.0))),
+        FunctionValueType::new(DataType::Float64, false),
+    );
+    let [(right, guard), (wanted, direct)] = [2, 3].map(|n| {
+        let key = column(&mut arena, n, DataType::Float64);
+        let inverse = compare(&mut arena, BinOp::Div, one, key);
+        (
+            compare(&mut arena, BinOp::Gt, inverse, one),
+            compare(&mut arena, BinOp::Le, key, one),
+        )
+    });
+    let tree = OptExpr::new(
+        Operator::LogicalIntersect(IntersectOp {
+            all: false,
+            output_columns: vec![output(3, DataType::Float64)],
+            child_output_columns: vec![
+                vec![output(1, DataType::Float64)],
+                vec![output(2, DataType::Float64)],
+            ],
+        }),
+        vec![
+            scan_of(DataType::Float64, &[1], vec![]),
+            scan_of(DataType::Float64, &[2], vec![right, guard]),
+        ],
+    );
+    assert!(!guarantees(&mut arena, &tree, wanted));
+    assert!(guarantees(&mut arena, &tree, direct));
+    assert_eq!(facts(&mut arena, &tree), [direct]);
+}
+
+#[test]
+fn grouping_sets_pass_only_common_keys_under_their_output_names() {
+    use crate::optimizer::operator::RepeatOp;
+    let mut arena = ScalarArena::new();
+    let [a, b, renamed, padded] = [1, 2, 11, 12].map(|n| column_is(&mut arena, n, 7));
+    let repeat = OptExpr::new(
+        Operator::LogicalRepeat(RepeatOp {
+            repeat_column_ref_list: vec![vec!["a".into(), "b".into()], vec!["a".into()]],
+            repeat_column_ref_ids: vec![vec![id(1), id(2)], vec![id(1)]],
+            all_rollup_columns: vec!["a".into(), "b".into()],
+            all_rollup_column_ids: vec![id(1), id(2)],
+            grouping_key_aliases: vec![],
+            grouping_fn_args: vec![],
+            grouping_fn_arg_ids: vec![],
+            grouping_fn_ids: vec![],
+        }),
+        vec![scan(&[1, 2], vec![a, b])],
+    );
+    let keys = vec![output(11, DataType::Int64), output(12, DataType::Int64)];
+    let tree = OptExpr::new(
+        Operator::LogicalAggregate(LogicalAggregateOp::single(
+            [1, 2]
+                .map(|n| column(&mut arena, n, DataType::Int64))
+                .to_vec(),
+            vec![],
+            AggregateOutputLayout::new(keys.clone(), vec![]),
+            keys,
+        )),
+        vec![repeat],
+    );
+    assert!(guarantees(&mut arena, &tree, renamed));
+    assert!(!guarantees(&mut arena, &tree, padded));
+    assert_eq!(facts(&mut arena, &tree), [renamed]);
+}
+
+#[test]
+fn partition_facts_survive_unnest_and_window_but_generated_columns_do_not_inherit_them() {
+    use crate::optimizer::operator::{ScalarWindowSpec, TableFunctionOp, WindowOp};
+    let mut arena = ScalarArena::new();
+    let [key, element, result] = [1, 2, 3].map(|n| column_is(&mut arena, n, 7));
+    let item = output(2, DataType::Int64);
+    let unnest = OptExpr::new(
+        Operator::LogicalTableFunction(TableFunctionOp {
+            function_name: "unnest".into(),
+            args: vec![],
+            binding: crate::optimizer::scalar::test_table_binding(
+                &arena,
+                "unnest",
+                &[],
+                std::slice::from_ref(&item.value_type),
+            ),
+            alias: None,
+            ordinality: None,
+            output_columns: vec![item.clone()],
+            is_left_join: true,
+        }),
+        vec![scan(&[1], vec![key])],
+    );
+    assert!(guarantees(&mut arena, &unnest, key));
+    assert!(!guarantees(&mut arena, &unnest, element));
+    assert_eq!(facts(&mut arena, &unnest), [key]);
+    let window = OptExpr::new(
+        Operator::LogicalWindow(WindowOp {
+            planning: Default::default(),
+            owns_sort: false,
+            output_columns: vec![output(1, DataType::Int64), item, output(3, DataType::Int64)],
+            window_exprs: vec![ScalarWindowSpec {
+                output_column_id: id(3),
+                name: "row_number".into(),
+                args: vec![],
+                distinct: false,
+                binding: crate::analysis::test_window_binding(
+                    "row_number",
+                    &[],
+                    DataType::Int64,
+                    false,
+                ),
+                function_order_by: vec![],
+                aggregate_binding: None,
+                partition_by: vec![column(&mut arena, 1, DataType::Int64)],
+                order_by: vec![],
+                window_frame: None,
+                ignore_nulls: false,
+            }],
+        }),
+        vec![unnest],
+    );
+    assert!(guarantees(&mut arena, &window, key));
+    assert!(!guarantees(&mut arena, &window, result));
+    assert_eq!(facts(&mut arena, &window), [key]);
 }

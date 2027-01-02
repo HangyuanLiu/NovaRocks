@@ -58,25 +58,32 @@ pub(crate) fn resolve_consumers(
     if ctx.is_rule_enabled("FoldConstant") {
         plan = rewrite_with_rule(plan, &fold_constant::FoldConstant, ctx)?.0;
     }
-    // Every iteration consumes a mark or moves a filter down the tree.
+    let rules = predicate_pushdown::unary_rules();
     loop {
-        let (next, moved) = rewrite_with_rule(
-            plan,
-            &predicate_pushdown::push_through_project::PushDownPredicateProject,
-            ctx,
-        )?;
-        let (next, grouped) = rewrite_with_rule(
-            next,
-            &predicate_pushdown::push_to_aggregate::PushDownPredicateAggregate,
-            ctx,
-        )?;
-        // A later mark can separate an earlier mark from the same
-        // conjunctive filter. Move only safe terms across these joins.
-        let (next, crossed) = rewrite_with_rule(next, &ThroughMark, ctx)?;
+        // Reach the original consumer first. Converting an IN too soon
+        // would lose the distinction from a filtering EXISTS.
+        loop {
+            let mut moved = false;
+            for rule in &rules {
+                if ctx.is_rule_enabled(rule.name()) {
+                    let (next, changed) = rewrite_with_rule(plan, rule.as_ref(), ctx)?;
+                    plan = next;
+                    moved |= changed;
+                }
+            }
+            if ctx.is_rule_enabled("PushDownPredicateJoin") {
+                let (next, crossed) = rewrite_with_rule(plan, &ThroughMark, ctx)?;
+                plan = next;
+                moved |= crossed;
+            }
+            if !moved {
+                break;
+            }
+        }
         let mut changed = false;
-        let next = tag_with_rules(next, ctx, PruningPass::MarkConsumers);
+        let next = tag_with_rules(plan, ctx, PruningPass::MarkConsumers);
         plan = consume(next, &mut arena.borrow_mut(), ctx, &mut changed)?;
-        if !changed && !moved && !grouped && !crossed {
+        if !changed {
             break;
         }
     }
@@ -199,6 +206,7 @@ fn consume(
     let Operator::LogicalJoin(join) = &mut input.op else {
         unreachable!()
     };
+    let filtering_in = positive && join.naa_author.is_some();
     join.output_columns = None;
     join.join_type = match (positive, join.naa_author.take()) {
         (false, Some(author)) => {
@@ -260,6 +268,19 @@ fn consume(
         (false, None) => JoinKind::LeftAnti,
     };
     terms.remove(index);
+    if filtering_in && ctx.is_rule_enabled("PushDownPredicateJoin") {
+        let left = input.children.remove(0);
+        let ids = super::super::utils::collect_output_ids_opt(&left);
+        let (outer, remaining) = terms.into_iter().partition(|&term| {
+            predicate_pushdown::can_pass(arena.effects(term))
+                && scalar_expr::all_column_refs_match(arena, term, |id, _| ids.contains(&id))
+        });
+        terms = remaining;
+        input.children.insert(
+            0,
+            wrap_remaining_filter_opt_scalar(left, outer, arena, &control)?,
+        );
+    }
     *changed = true;
     if required.is_some_and(|ids| !ids.contains(&mark))
         && terms
@@ -313,6 +334,27 @@ impl LogicalRewriteRule for ThroughMark {
         expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        predicate_pushdown::push_to_join::PushDownPredicateJoin.apply(expr, ctx)
+        use predicate_pushdown::push_to_join::PushDownPredicateJoin;
+        let Operator::LogicalJoin(join) = &expr.unary_input().op else {
+            unreachable!()
+        };
+        let Operator::LogicalFilter(filter) = &expr.op else {
+            unreachable!()
+        };
+        let stage = if let JoinKind::LeftMark { mark, .. } = join.join_type
+            && join.naa_author.is_none()
+            && {
+                let arena = ctx.scalar_arena();
+                let arena = arena.borrow();
+                scalar_expr::conjuncts(&arena, filter.predicate)
+                    .into_iter()
+                    .find_map(|id| bare(&arena, id, mark))
+                    == Some(true)
+            } {
+            PushDownPredicateJoin::FilteringExists
+        } else {
+            PushDownPredicateJoin::BeforeReorder
+        };
+        stage.apply(expr, ctx)
     }
 }

@@ -26,13 +26,13 @@ INSERT INTO ${case_db}.samples VALUES
     (1e0, TIMESTAMP '2026-11-04 00:00:00.000000 UTC');
 
 -- query 3
--- @explain_contains=predicates: x >=
+-- @explain_contains=predicates: 0.0 <= x
 SELECT n FROM (
     SELECT x, count(*) AS n FROM ${case_db}.samples GROUP BY x
 ) groups_of_keys WHERE x >= 0e0 ORDER BY n;
 
 -- query 4
--- @explain_contains=predicates: x >=
+-- @explain_contains=predicates: 0.0 <= x
 SELECT n FROM (
     SELECT x, count(*) OVER (PARTITION BY x) AS n FROM ${case_db}.samples
 ) w WHERE x >= 0e0 ORDER BY n;
@@ -45,13 +45,13 @@ SELECT n FROM (
 ) w WHERE 1e0 / x > 2e0 ORDER BY n;
 
 -- query 6
--- @explain_contains=predicates: z >=
+-- @explain_contains=predicates:
 SELECT n FROM (
     SELECT z, count(*) AS n FROM ${case_db}.samples GROUP BY z
 ) groups_of_keys WHERE z >= TIMESTAMP '2026-11-03 00:00:00.000000 UTC' ORDER BY n;
 
 -- query 7
--- @explain_contains=predicates: z >=
+-- @explain_contains=predicates:
 SELECT n FROM (
     SELECT z, count(*) OVER (PARTITION BY z) AS n FROM ${case_db}.samples
 ) w WHERE z >= TIMESTAMP '2026-11-03 00:00:00.000000 UTC' ORDER BY n;

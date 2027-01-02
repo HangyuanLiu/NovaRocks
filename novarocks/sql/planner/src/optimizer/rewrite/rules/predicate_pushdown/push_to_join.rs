@@ -43,7 +43,11 @@ use crate::optimizer::rewrite::rules::utils::{
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
 
-pub(crate) struct PushDownPredicateJoin;
+pub(crate) enum PushDownPredicateJoin {
+    BeforeReorder,
+    AfterReorder,
+    FilteringExists,
+}
 
 impl LogicalRewriteRule for PushDownPredicateJoin {
     fn name(&self) -> &'static str {
@@ -72,33 +76,6 @@ impl LogicalRewriteRule for PushDownPredicateJoin {
     ) -> Result<RewriteResult, SqlCompileError> {
         let arena_rc = ctx.scalar_arena();
         let mut arena = arena_rc.borrow_mut();
-        // INNER classifies WHERE and ON term by term. Other join kinds keep
-        // an ON that contains an unshareable term where it is, and WHERE with
-        // it. Above a cross or outer join WHERE itself is judged by term.
-        let (join, filter) = match &expr.op {
-            Operator::LogicalFilter(filter) => match expr.children.first().map(|child| &child.op) {
-                Some(Operator::LogicalJoin(join)) => (join, Some(filter.predicate)),
-                _ => return Ok(RewriteResult::Unchanged),
-            },
-            Operator::LogicalJoin(join) => (join, None),
-            _ => return Ok(RewriteResult::Unchanged),
-        };
-        let whole_filter = filter.filter(|_| {
-            !matches!(
-                join.join_type,
-                JoinKind::Cross | JoinKind::LeftOuter | JoinKind::RightOuter | JoinKind::FullOuter
-            )
-        });
-        if join.join_type != JoinKind::Inner
-            && join
-                .condition
-                .into_iter()
-                .chain(whole_filter)
-                .any(|id| !arena.effects(id).can_share())
-        {
-            return Ok(RewriteResult::Unchanged);
-        }
-
         let OptExpr {
             op,
             mut children,
@@ -127,6 +104,7 @@ impl LogicalRewriteRule for PushDownPredicateJoin {
                 let left = join_children.remove(0);
 
                 let (new_join_expr, changed) = push_filter_predicates_opt(
+                    self,
                     ctx.function_catalog(),
                     filter_op.predicate,
                     join_op,
@@ -149,6 +127,7 @@ impl LogicalRewriteRule for PushDownPredicateJoin {
                 let right = children.remove(1);
                 let left = children.remove(0);
                 match push_join_condition_predicates_opt(
+                    self,
                     ctx.function_catalog(),
                     join_op,
                     left,
@@ -173,6 +152,7 @@ impl LogicalRewriteRule for PushDownPredicateJoin {
 // ---------------------------------------------------------------------------
 
 fn push_filter_predicates_opt(
+    stage: &PushDownPredicateJoin,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     predicate: ScalarId,
     join: LogicalJoinOp,
@@ -229,13 +209,33 @@ fn push_filter_predicates_opt(
     );
     let joins_pairs = matches!(join.join_type, JoinKind::Inner | JoinKind::Cross);
 
+    // A comma join may not have its matching predicates until after
+    // reordering. A pair condition in this very filter also counts.
+    let allow_errors = match join.join_type {
+        JoinKind::Inner | JoinKind::Cross => {
+            matches!(stage, PushDownPredicateJoin::AfterReorder)
+                && match join.condition {
+                    None => true,
+                    Some(on) => scalar_expr::is_true_literal(arena, on, control)?,
+                }
+                && !conjuncts.iter().any(|&term| {
+                    classify_sides_by_column_ids(arena, term, &left_ids, &right_ids)
+                        == Some((true, true))
+                })
+        }
+        JoinKind::LeftSemi | JoinKind::RightSemi | JoinKind::FullOuter => false,
+        JoinKind::LeftMark { .. } => !matches!(stage, PushDownPredicateJoin::FilteringExists),
+        _ => true,
+    };
+
     let mut left_preds = Vec::new();
     let mut right_preds = Vec::new();
     let mut join_preds = Vec::new();
     let mut remaining = Vec::new();
 
     for conj in conjuncts {
-        if !arena.effects(conj).can_share() {
+        let effects = arena.effects(conj);
+        if !super::can_pass(effects) || (effects.may_fail() && !allow_errors) {
             remaining.push(conj);
             continue;
         }
@@ -248,8 +248,8 @@ fn push_filter_predicates_opt(
 
         match (in_left, in_right) {
             (true, false) | (false, false) if may_push_left => left_preds.push(conj),
-            (false, true) if may_push_right => right_preds.push(conj),
-            (true, true) if joins_pairs => {
+            (false, true) | (false, false) if may_push_right => right_preds.push(conj),
+            (true, true) if joins_pairs && effects.can_share() => {
                 let (implied_left, implied_right) =
                     extract_implied_or_side_filters(arena, conj, &left_ids, &right_ids, control)?;
                 for pred in implied_left {
@@ -332,6 +332,7 @@ fn push_filter_predicates_opt(
 }
 
 fn push_join_condition_predicates_opt(
+    stage: &PushDownPredicateJoin,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     join: LogicalJoinOp,
     left: OptExpr,
@@ -340,7 +341,8 @@ fn push_join_condition_predicates_opt(
     arena: &mut ScalarArena,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<OptExpr>, SqlCompileError> {
-    if !matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) {
+    let inner = matches!(join.join_type, JoinKind::Inner | JoinKind::Cross);
+    if !inner && !matches!(join.join_type, JoinKind::LeftOuter | JoinKind::RightOuter) {
         return Ok(None);
     }
 
@@ -353,47 +355,61 @@ fn push_join_condition_predicates_opt(
     left_ids.remove(&ColumnId::UNSET);
     right_ids.remove(&ColumnId::UNSET);
 
-    let condition_groups =
-        PredicateGroup::from_predicate(arena, cond_id, PredicateOrigin::JoinCondition);
-    let mut conjuncts = Vec::new();
-    scalar_expr::split_conjuncts(arena, cond_id, &mut conjuncts);
+    let mut conjuncts = scalar_expr::conjuncts(arena, cond_id);
+    if inner {
+        let condition_groups =
+            PredicateGroup::from_predicate(arena, cond_id, PredicateOrigin::JoinCondition);
+        let derived = derive_inner_join_predicates(
+            function_catalog,
+            arena,
+            [&left, &right],
+            &left_ids,
+            &right_ids,
+            &condition_groups,
+            &condition_groups,
+            control,
+        )?;
+        append_new_derived_conjuncts_opt(&mut conjuncts, derived, arena);
+    }
 
-    let derived = derive_inner_join_predicates(
-        function_catalog,
-        arena,
-        [&left, &right],
-        &left_ids,
-        &right_ids,
-        &condition_groups,
-        &condition_groups,
-        control,
-    )?;
-    append_new_derived_conjuncts_opt(&mut conjuncts, derived, arena);
-
+    // A single-sided ON term is not a matching constraint once removed.
+    // Inspect the surviving terms first so written order cannot change the decision.
+    let sides: Vec<_> = conjuncts
+        .iter()
+        .map(|&id| {
+            if !super::can_pass(arena.effects(id)) {
+                return None;
+            }
+            match classify_sides_by_column_ids(arena, id, &left_ids, &right_ids)? {
+                (true, false) if join.join_type != JoinKind::LeftOuter => Some(PredicateSide::Left),
+                (false, true) if join.join_type != JoinKind::RightOuter => {
+                    Some(PredicateSide::Right)
+                }
+                (false, false) if join.join_type == JoinKind::LeftOuter => {
+                    Some(PredicateSide::Right)
+                }
+                (false, false) => Some(PredicateSide::Left),
+                _ => None,
+            }
+        })
+        .collect();
+    let allow_errors = !inner
+        || (matches!(stage, PushDownPredicateJoin::AfterReorder)
+            && sides.iter().all(Option::is_some));
     let mut left_preds = Vec::new();
     let mut right_preds = Vec::new();
     let mut residual_preds = Vec::new();
-
-    for conj in conjuncts {
-        if !arena.effects(conj).can_share() {
-            residual_preds.push(conj);
+    for (term, side) in conjuncts.into_iter().zip(sides) {
+        if !allow_errors && arena.effects(term).may_fail() {
+            residual_preds.push(term);
             continue;
         }
-        let Some((in_left, in_right)) =
-            classify_sides_by_column_ids(arena, conj, &left_ids, &right_ids)
-        else {
-            residual_preds.push(conj);
-            continue;
-        };
-
-        match (in_left, in_right) {
-            (true, false) => left_preds.push(conj),
-            (false, true) => right_preds.push(conj),
-            (false, false) => left_preds.push(conj),
-            (true, true) => residual_preds.push(conj),
+        match side {
+            Some(PredicateSide::Left) => left_preds.push(term),
+            Some(PredicateSide::Right) => right_preds.push(term),
+            None => residual_preds.push(term),
         }
     }
-
     let pushed_any = !left_preds.is_empty() || !right_preds.is_empty();
     let new_condition = if residual_preds.is_empty() {
         None

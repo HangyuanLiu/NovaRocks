@@ -136,3 +136,95 @@ fn a_project_that_can_fail_cannot_be_bypassed_by_a_rank_limit() {
         );
     }
 }
+
+mod guarantees;
+
+#[test]
+fn membership_and_existence_are_distinct_before_semi_join_selection() {
+    let guard = "CAST(e.dt AS bigint) = 7";
+    for (where_clause, pushed) in [
+        ("e.k IN (SELECT d.v FROM fixture.source d)", true),
+        ("e.k NOT IN (SELECT d.v FROM fixture.source d)", true),
+        (
+            "NOT EXISTS (SELECT 1 FROM fixture.source d WHERE d.v = e.k)",
+            true,
+        ),
+        (
+            "EXISTS (SELECT 1 FROM fixture.source d WHERE d.v = e.k)",
+            false,
+        ),
+        (
+            "(e.k IN (SELECT d.v FROM fixture.source d) OR e.v = 0)",
+            true,
+        ),
+    ] {
+        let base = format!("SELECT e.k FROM fixture.source e WHERE {where_clause}");
+        let filtered = format!("{base} AND {guard}");
+        let count = |sql: &str| scans(sql).into_iter().sum::<usize>();
+        assert_eq!(
+            count(&filtered),
+            count(&base) + usize::from(pushed),
+            "{filtered}"
+        );
+    }
+    for sql in [
+        "SELECT e.k,(SELECT max(d.v) FROM fixture.source d) FROM fixture.source e WHERE CAST(e.dt AS bigint) = 7",
+        "SELECT e.k,(SELECT d.dt FROM fixture.source d WHERE d.v = e.k) FROM fixture.source e WHERE CAST(e.dt AS bigint) = 7",
+    ] {
+        assert!(scans(sql).into_iter().sum::<usize>() > 0, "{sql}");
+    }
+}
+
+#[test]
+fn a_table_policy_reaches_the_scan_before_the_user_filter() {
+    use novarocks_catalog_types::schema::ColumnDef;
+    use novarocks_expression_types::ExprKind;
+    use novarocks_sql::compiler::{SqlCompileControl, SqlCompileIntent, SqlStatementInput};
+    let control = SqlCompileControl::unbounded();
+    let mut session = crate::fixtures::session(Default::default(), true);
+    session.current_catalog = Some("lakehouse".into());
+    let request = crate::fixtures::plan_request(
+        installed![Value, Numeric, Conversion],
+        SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(
+            "SELECT qty FROM orders WHERE qty > 7",
+        )),
+        SqlCompileIntent::Query,
+        session,
+        &control,
+    )
+    .require_relation_access();
+    let fields = ["k", "qty"].map(|name| ColumnDef {
+        name: name.into(),
+        data_type: DataType::Int32,
+        nullable: true,
+        write_default: None,
+        logical_type: None,
+    });
+    let completed = crate::connector_predicates::finish_read(
+        request,
+        control,
+        &fields,
+        Some("k IS NOT NULL"),
+        |_| None,
+    );
+    for fragment in completed.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::Scan { residuals, .. } = &node.kind {
+                let unit = fragment.unit(node.id).unwrap();
+                let [policy, user] = residuals.as_ref() else {
+                    panic!("expected both scan filters, got {residuals:?}")
+                };
+                let root = |ordinal| {
+                    &unit
+                        .definition(unit.root(ordinal).unwrap().definition)
+                        .unwrap()
+                        .kind
+                };
+                assert!(matches!(root(*policy), ExprKind::IsNull { .. }));
+                assert!(matches!(root(*user), ExprKind::FunctionCall { .. }));
+                return;
+            }
+        }
+    }
+    panic!("expected one orders scan")
+}

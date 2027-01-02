@@ -185,7 +185,9 @@ fn filter_join_pushes_filter_and_derived_opposite_side_predicate() {
     );
 
     let mut ctx = make_ctx(arena);
-    let result = PushDownPredicateJoin.apply(input, &mut ctx).unwrap();
+    let result = PushDownPredicateJoin::AfterReorder
+        .apply(input, &mut ctx)
+        .unwrap();
     let RewriteResult::Changed(out) = result else {
         panic!("expected Changed result");
     };
@@ -225,7 +227,9 @@ fn join_condition_pushdown_keeps_cross_side_residual_and_pushes_side_filters() {
     );
 
     let mut ctx = make_ctx(arena);
-    let result = PushDownPredicateJoin.apply(input, &mut ctx).unwrap();
+    let result = PushDownPredicateJoin::AfterReorder
+        .apply(input, &mut ctx)
+        .unwrap();
     let RewriteResult::Changed(out) = result else {
         panic!("expected Changed result");
     };
@@ -285,7 +289,9 @@ fn inner_keeps_fallible_terms_at_their_original_pair_or_filter_site() {
             )
         };
         let mut ctx = make_ctx(arena);
-        let RewriteResult::Changed(out) = PushDownPredicateJoin.apply(input, &mut ctx).unwrap()
+        let RewriteResult::Changed(out) = PushDownPredicateJoin::AfterReorder
+            .apply(input, &mut ctx)
+            .unwrap()
         else {
             panic!("safe guard must move")
         };
@@ -313,7 +319,7 @@ fn inner_keeps_fallible_terms_at_their_original_pair_or_filter_site() {
 }
 
 #[test]
-fn throwing_decimal_filter_stays_above_join_while_try_cast_can_push() {
+fn throwing_decimal_waits_for_join_reordering_while_try_cast_can_push() {
     use novarocks_scalar_types::{DecimalOverflowPolicy::OutputNull, TrinoCastMode};
     for (cast_mode, may_raise) in [(TrinoCastMode::Explicit, true), (TrinoCastMode::Try, false)] {
         let mut arena = ScalarArena::new();
@@ -347,10 +353,18 @@ fn throwing_decimal_filter_stays_above_join_while_try_cast_can_push() {
             vec![scan("l", &[("a", 1)]), scan("r", &[("b", 2)])],
         );
         let input = OptExpr::new(Operator::LogicalFilter(FilterOp { predicate }), vec![join]);
-        let result = PushDownPredicateJoin
-            .apply(input, &mut make_ctx(arena))
+        let mut ctx = make_ctx(arena);
+        let result = PushDownPredicateJoin::BeforeReorder
+            .apply(input.clone(), &mut ctx)
             .unwrap();
         assert_eq!(matches!(result, RewriteResult::Unchanged), may_raise);
+        let RewriteResult::Changed(out) = PushDownPredicateJoin::AfterReorder
+            .apply(input, &mut ctx)
+            .unwrap()
+        else {
+            panic!("expected movement once the join has no condition")
+        };
+        assert_eq!(extract_filter_predicate(out.left()), predicate);
     }
 }
 
@@ -452,7 +466,10 @@ fn filter_terms(arena: &ScalarArena, expr: &OptExpr) -> Vec<ScalarId> {
 
 fn push_once(arena: ScalarArena, input: OptExpr) -> (Option<OptExpr>, RewriteContext<'static>) {
     let mut ctx = make_ctx(arena);
-    let out = match PushDownPredicateJoin.apply(input, &mut ctx).unwrap() {
+    let out = match PushDownPredicateJoin::AfterReorder
+        .apply(input, &mut ctx)
+        .unwrap()
+    {
         RewriteResult::Changed(out) => Some(out),
         RewriteResult::Unchanged => None,
         RewriteResult::Rejected(_) => panic!("the rule never rejects"),
@@ -478,7 +495,7 @@ fn push_to_fixpoint(input: OptExpr, ctx: &mut RewriteContext<'static>) -> OptExp
 }
 
 #[test]
-fn outer_join_moves_only_the_safe_terms_of_its_preserved_side() {
+fn outer_join_moves_deterministic_terms_on_its_preserved_side() {
     for (join_type, preserved) in [
         (JoinKind::LeftOuter, Some(0)),
         (JoinKind::RightOuter, Some(1)),
@@ -507,11 +524,10 @@ fn outer_join_moves_only_the_safe_terms_of_its_preserved_side() {
         let out = out.expect("the key filter must move");
         let arena = ctx.scalar_arena();
         let arena = arena.borrow();
-        assert_eq!(filter_terms(&arena, &out), vec![product]);
-        let join = out.unary_input();
+        let join = &out;
         assert!(matches!(&join.op, Operator::LogicalJoin(op) if op.join_type == join_type));
         assert_eq!(terms(&arena, join_condition(join)), vec![on]);
-        assert_eq!(filter_terms(&arena, join.child(side)), vec![key]);
+        assert_eq!(filter_terms(&arena, join.child(side)), vec![product, key]);
         assert!(matches!(join.child(1 - side).op, Operator::LogicalScan(_)));
     }
 }
@@ -540,8 +556,11 @@ fn right_join_keeps_unmovable_terms_in_written_order() {
     let out = out.expect("the key filter must move");
     let arena = ctx.scalar_arena();
     let arena = arena.borrow();
-    assert_eq!(filter_terms(&arena, &out), vec![unmatched, quotient]);
-    assert_eq!(filter_terms(&arena, out.unary_input().right()), vec![key]);
+    assert_eq!(filter_terms(&arena, &out), vec![unmatched]);
+    assert_eq!(
+        filter_terms(&arena, out.unary_input().right()),
+        vec![quotient, key]
+    );
     assert!(filter_terms(&arena, out.unary_input().left()).is_empty());
 }
 
@@ -610,7 +629,7 @@ fn comma_join_keys_reach_their_joins_past_a_fallible_term() {
 }
 
 #[test]
-fn unshareable_on_keeps_the_join_and_its_filter_as_written() {
+fn an_unshareable_on_term_does_not_block_preserved_side_filters() {
     for join_type in [
         JoinKind::LeftOuter,
         JoinKind::RightOuter,
@@ -635,12 +654,35 @@ fn unshareable_on_keeps_the_join_and_its_filter_as_written() {
             scan("b", &[("k", 3), ("w", 4)]),
         );
         let input = filter_by(&mut arena, &[a_key, b_key], join);
-        assert!(push_once(arena, input).0.is_none(), "{join_type:?}");
+        let (out, ctx) = push_once(arena, input);
+        let storage = ctx.scalar_arena();
+        let arena = storage.borrow();
+        match join_type {
+            JoinKind::FullOuter => assert!(out.is_none()),
+            JoinKind::Cross => {
+                let out = out.unwrap();
+                assert_eq!(filter_terms(&arena, out.left()), [a_key]);
+                assert_eq!(filter_terms(&arena, out.right()), [b_key]);
+            }
+            _ => {
+                let out = out.unwrap();
+                let (side, kept, pushed) = if join_type == JoinKind::LeftOuter {
+                    (0, b_key, a_key)
+                } else {
+                    (1, a_key, b_key)
+                };
+                assert_eq!(filter_terms(&arena, &out), [kept]);
+                assert_eq!(
+                    filter_terms(&arena, out.unary_input().child(side)),
+                    [pushed]
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn semi_join_filter_is_still_judged_as_a_whole() {
+fn late_semi_join_filter_moves_only_total_terms() {
     let mut arena = ScalarArena::new();
     let [on, product, key] = intern_all(
         &mut arena,
@@ -658,7 +700,12 @@ fn semi_join_filter_is_still_judged_as_a_whole() {
         scan("b", &[("k", 3)]),
     );
     let input = filter_by(&mut arena, &[product, key], join);
-    assert!(push_once(arena, input).0.is_none());
+    let (out, ctx) = push_once(arena, input);
+    let out = out.unwrap();
+    let storage = ctx.scalar_arena();
+    let arena = storage.borrow();
+    assert_eq!(filter_terms(&arena, &out), [product]);
+    assert_eq!(filter_terms(&arena, out.unary_input().left()), [key]);
 }
 
 #[test]
@@ -705,3 +752,90 @@ fn two_keys_against_one_column_filter_their_own_input_once() {
 }
 
 mod selected_boolean_factor;
+
+#[test]
+fn outer_on_moves_only_the_null_supplying_side_even_when_it_can_fail() {
+    for (kind, side) in [(JoinKind::LeftOuter, 1), (JoinKind::RightOuter, 0)] {
+        let mut arena = ScalarArena::new();
+        let risk = intern_all(
+            &mut arena,
+            [
+                risky_product(col("l", "x", 1)),
+                risky_quotient(col("r", "y", 2)),
+            ],
+        );
+        let join = join_on(
+            &mut arena,
+            kind,
+            &risk,
+            scan("l", &[("x", 1)]),
+            scan("r", &[("y", 2)]),
+        );
+        let (out, _) = push_once(arena, join);
+        let join = out.unwrap();
+        assert_eq!(join_condition(&join), Some(risk[1 - side]));
+        assert_eq!(extract_filter_predicate(join.child(side)), risk[side]);
+        assert!(matches!(join.child(1 - side).op, Operator::LogicalScan(_)));
+    }
+}
+
+#[test]
+fn a_single_sided_on_term_does_not_block_its_own_movement() {
+    for kind in [
+        JoinKind::Cross,
+        JoinKind::Inner,
+        JoinKind::LeftOuter,
+        JoinKind::FullOuter,
+    ] {
+        let mut arena = ScalarArena::new();
+        let [risk] = intern_all(&mut arena, [risky_quotient(col("r", "y", 2))]);
+        let join = join_on(
+            &mut arena,
+            kind,
+            &[risk],
+            scan("l", &[("x", 1)]),
+            scan("r", &[("y", 2)]),
+        );
+        let (out, _) = push_once(arena, join);
+        if kind == JoinKind::FullOuter {
+            assert!(out.is_none());
+            continue;
+        }
+        let join = out.unwrap();
+        assert!(join_condition(&join).is_none());
+        assert_eq!(extract_filter_predicate(join.right()), risk);
+    }
+}
+
+#[test]
+fn anti_and_mark_joins_preserve_outer_rows_for_filter_placement() {
+    for kind in [
+        JoinKind::LeftAnti,
+        JoinKind::NullAwareLeftAnti,
+        JoinKind::LeftMark {
+            mark: col_id(3),
+            nullable: true,
+        },
+    ] {
+        let mut arena = ScalarArena::new();
+        let [on, risk] = intern_all(
+            &mut arena,
+            [
+                eq(col("l", "x", 1), col("r", "y", 2)),
+                risky_product(col("l", "x", 1)),
+            ],
+        );
+        let join = join_on(
+            &mut arena,
+            kind,
+            &[on],
+            scan("l", &[("x", 1)]),
+            scan("r", &[("y", 2)]),
+        );
+        let filter = filter_by(&mut arena, &[risk], join);
+        let (out, _) = push_once(arena, filter);
+        let join = out.unwrap();
+        assert_eq!(join_condition(&join), Some(on));
+        assert_eq!(extract_filter_predicate(join.left()), risk);
+    }
+}

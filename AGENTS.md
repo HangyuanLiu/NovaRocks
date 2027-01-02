@@ -373,6 +373,9 @@ SQL client
   `partition_keys()` 只返回相关分区键。见 [ADR-0473](docs/adr/ADR-0473-plan-subqueries-at-their-consuming-relation.md)。
   `planner/logical/build/read_columns.rs` 判断哪些输出有人读，没人读的子查询不进入计划，见 [ADR-0478](docs/adr/ADR-0478-plan-only-subqueries-whose-results-are-read.md)。
 
+- `novarocks/sql/planner/src/optimizer/rewrite/rules/predicate_pushdown/` 按引用列和确定性逐项下推。分区与分组键检查见 `key.rs`，输入保证见 `row_guarantee.rs`。
+  内连接在重排后判断剩余匹配条件，IN 在消费标记时与 EXISTS 区分，见 [ADR-0505](docs/adr/ADR-0505-move-filters-by-input-and-determinism.md)。
+
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for

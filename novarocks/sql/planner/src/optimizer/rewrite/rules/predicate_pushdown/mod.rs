@@ -48,6 +48,7 @@ pub(crate) mod semi_anti_condition;
 
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 
+// Design: ADR-0505 (docs/adr/ADR-0505-move-filters-by-input-and-determinism.md)
 /// Moving a conjunct does not create a new implication. Join matching
 /// and inference have additional requirements at their respective sites.
 pub(crate) fn can_pass(effects: crate::analysis::scalar_effects::ScalarEffects) -> bool {
@@ -56,19 +57,32 @@ pub(crate) fn can_pass(effects: crate::analysis::scalar_effects::ScalarEffects) 
 
 pub(crate) use key::key_allows;
 
-/// Every predicate-pushdown rule in canonical application order.
-pub(crate) fn predicate_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
+/// The same unary rules run before deciding which marks become semi joins.
+pub(crate) fn unary_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     vec![
         Box::new(merge_filters::MergeFilters),
-        Box::new(push_to_scan::PushDownPredicateScan),
         Box::new(push_through_project::PushDownPredicateProject),
         Box::new(push_to_aggregate::PushDownPredicateAggregate),
         Box::new(push_to_window::PushDownPredicateWindow),
         Box::new(push_to_table_function::PushDownPredicateTableFunction),
         Box::new(push_to_set_operation::PushDownPredicateSetOperation),
-        Box::new(push_to_join::PushDownPredicateJoin),
-        Box::new(semi_anti_condition::PushSemiAntiRightOnlyCondition),
     ]
+}
+
+pub(crate) fn with_join_rule(
+    join: push_to_join::PushDownPredicateJoin,
+) -> Vec<Box<dyn LogicalRewriteRule>> {
+    let mut rules = unary_rules();
+    rules.push(Box::new(push_to_scan::PushDownPredicateScan));
+    rules.push(Box::new(join));
+    rules.push(Box::new(
+        semi_anti_condition::PushSemiAntiRightOnlyCondition,
+    ));
+    rules
+}
+
+pub(crate) fn predicate_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
+    with_join_rule(push_to_join::PushDownPredicateJoin::AfterReorder)
 }
 
 pub(crate) fn predicate_move_around_rules() -> Vec<Box<dyn LogicalRewriteRule>> {

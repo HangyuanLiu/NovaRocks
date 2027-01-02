@@ -145,13 +145,19 @@ pub(crate) fn derive_inner_join_predicates(
             }
         }
         for members in &shared_classes {
-            missing.extend(derive_column_equalities(
+            for equality in derive_column_equalities(
                 function_catalog,
                 arena,
                 &members[side],
                 &mut known,
                 control,
-            )?);
+            )? {
+                // The input may implement the equality with expressions
+                // or with different column IDs on each set branch.
+                if !subtree_guarantees_predicate(arena, input, equality.expr, control)? {
+                    missing.push(equality);
+                }
+            }
         }
     }
     Ok(missing)
