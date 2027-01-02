@@ -120,7 +120,11 @@ pub(crate) struct CasePlan {
 }
 
 impl CasePlan {
-    pub(crate) fn new(source: &[CaseSourceStep], mode: crate::Mode, engine: Option<Engine>) -> Self {
+    pub(crate) fn new(
+        source: &[CaseSourceStep],
+        mode: crate::Mode,
+        engine: Option<Engine>,
+    ) -> Self {
         let steps = source
             .iter()
             .filter(|step| step.meta.mysql_native.is_none() && !step.sql.is_empty())
