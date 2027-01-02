@@ -156,6 +156,8 @@ FROM (SELECT JSON '1' AS j, coalesce(g, 0) AS k FROM ${case_db}.json_exchange) t
 GROUP BY GROUPING SETS ((j, k), (k)) ORDER BY mask, k;
 
 -- query 24
+-- @explain_contains=HASH AGGREGATE (SINGLE,
+-- @explain_not_contains=HASH AGGREGATE (LOCAL,
 -- @order_sensitive=true
 SELECT grouping(j, k) AS mask, json_format(j) AS doc, k, count(*) AS n
 FROM (SELECT JSON '1' AS j, coalesce(g, 0) AS k FROM ${case_db}.json_exchange) t
@@ -167,3 +169,11 @@ SELECT DISTINCT JSON '1' AS j FROM ${case_db}.json_exchange WHERE FALSE;
 -- query 26
 -- @order_sensitive=true
 SELECT json_format(j) AS doc, count(*) AS n FROM (SELECT json_parse(CAST(n AS varchar)) AS j FROM ${case_db}.json_exchange) t GROUP BY j ORDER BY doc;
+
+-- query 27
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @explain_contains=HASH EXCHANGE
+-- @order_sensitive=true
+SELECT count(*) AS n FROM ${case_db}.json_exchange
+GROUP BY CAST(ROW(id) AS json) ORDER BY n DESC LIMIT 1;

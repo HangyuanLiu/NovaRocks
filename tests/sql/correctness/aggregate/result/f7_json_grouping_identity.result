@@ -123,3 +123,8 @@ doc	n
 1	822
 2	822
 NULL	612
+
+-- query 27
+-- types	bigint
+n
+1

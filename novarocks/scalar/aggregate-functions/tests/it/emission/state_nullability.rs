@@ -78,7 +78,18 @@ fn numbers() -> ArrayRef {
 
 fn check(call: &RequiredCall) {
     let expected = call.run(Single, &call.columns);
-    let state = exchanged(&call.run(Partial, &call.columns));
+    // The first two arrivals share a local group. The final arrival comes
+    // from another partition, and both states reach the same final group.
+    let partial = if call.columns[0].len() == 3 {
+        run_batches(
+            &call.prepare(Partial),
+            &[(&call.columns, &[0, 1, 2], &[0, 0, 1])],
+            2,
+        )
+    } else {
+        call.run(Partial, &call.columns)
+    };
+    let state = exchanged(&partial);
     let final_value = call.run(Final, std::slice::from_ref(&state));
     assert_eq!(final_value.to_data(), expected.to_data(), "{}", call.name);
     let combined = call.run(Intermediate, &[state]);
@@ -104,7 +115,7 @@ fn map_states_preserve_required_keys_and_row_values() {
         let map = required("map_agg", &[&keys, &value]);
         check(&map);
         let values = map.run(Single, &map.columns);
-        for name in ["map_union", "any_value", "array_agg"] {
+        for name in ["map_union", "any_value", "arbitrary", "array_agg", "count"] {
             check(&required(name, &[&values]));
         }
     }
@@ -123,6 +134,9 @@ fn row_arguments_survive_state_exchange() {
             for name in [
                 "min",
                 "max",
+                "count",
+                "any_value",
+                "arbitrary",
                 "array_agg",
                 "array_agg_distinct",
                 "histogram",
@@ -132,10 +146,10 @@ fn row_arguments_survive_state_exchange() {
             ] {
                 check(&required(name, &[&input]));
             }
-            for name in ["max_by", "min_by", "multimap_agg"] {
+            for name in ["max_by", "min_by", "multimap_agg", "map_agg"] {
                 check(&required(name, &[&numbers(), &input]));
             }
-            for name in ["max_by", "min_by"] {
+            for name in ["max_by", "min_by", "map_agg", "multimap_agg"] {
                 check(&required(name, &[&input, &numbers()]));
             }
         }
