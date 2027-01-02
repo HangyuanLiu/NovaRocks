@@ -607,6 +607,7 @@ impl CompositeWinner {
         ty: &FunctionValueType,
         control: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, KernelFailure> {
+        use crate::array_projection::{ArrayNormalizationStep, rebuild_array_observed};
         use crate::selected_copy::{ExtendSegment, preflight_extend_multi};
         observed(control, |work| {
             if states.is_empty() {
@@ -615,9 +616,28 @@ impl CompositeWinner {
             let null = arrow_array::new_null_array(ty.data_type(), 1);
             let mut sources = reserve(states.len(), work)?;
             let mut segments = reserve(states.len(), work)?;
+            // Exchanged winners can have wider field nullability. Restore the
+            // declared type before copying them alongside typed NULL groups.
+            let mut projected = Vec::new();
             for (source, state) in states.iter().enumerate() {
                 work.step()?;
-                sources.push(state.value.as_ref().unwrap_or(&null).as_ref());
+                let value = state.value.as_ref().unwrap_or(&null);
+                if value.data_type() != ty.data_type() {
+                    if projected.is_empty() {
+                        projected = reserve(states.len() - source, work)?;
+                    }
+                    let array =
+                        rebuild_array_observed(value, ty.data_type(), &mut |step| match step {
+                            ArrayNormalizationStep::OpaqueOperationFinished => work.flush(),
+                            ArrayNormalizationStep::ValueWork { units }
+                            | ArrayNormalizationStep::InspectConstructionWork { units } => {
+                                work.advance(units)
+                            }
+                            _ => work.step(),
+                        })?;
+                    projected.push((source, array));
+                }
+                sources.push(value.as_ref());
                 segments.push(ExtendSegment {
                     source,
                     start: 0,
@@ -625,6 +645,10 @@ impl CompositeWinner {
                     repeats: 1,
                     nulls: 0,
                 });
+            }
+            for (index, array) in &projected {
+                work.step()?;
+                sources[*index] = array.as_ref();
             }
             preflight_extend_multi(&sources, &segments, states.len(), |boundary| {
                 if boundary { work.flush() } else { work.step() }
