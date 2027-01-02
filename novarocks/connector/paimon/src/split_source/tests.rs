@@ -164,7 +164,7 @@ fn recipe() -> Recipe {
         location:"s3://lake/root/db.db/t".into(),branch:"main".into(),
         schema:serde_json::from_value(serde_json::json!({
             "version":3,"id":2,"fields":[{"id":0,"name":"id","type":"INT"},{"id":4,"name":"name","type":"STRING"}],
-            "highestFieldId":4,"partitionKeys":[],"primaryKeys":[],"options":{"file.format":"parquet"},"comment":null
+            "highestFieldId":4,"partitionKeys":[],"primaryKeys":[],"options":{"file.format":"parquet","owner":"spark"},"comment":null
         })).unwrap(),snapshot:None,projection:vec![4,0],
     }
 }
@@ -196,6 +196,7 @@ fn wire_contract_rejects_wrong_owner_and_credentials_and_keeps_empty_explicit() 
     let restored = decode(1, &bytes).unwrap();
     assert_eq!(restored.projection(), &[4, 0]);
     assert_eq!(restored.schema_id(), 2);
+    assert_eq!(restored.recipe.schema.options()["owner"], "spark");
     assert!(restored.snapshot_id().is_none());
     assert!(decode(2, &bytes).is_err());
     let mut envelope = PaimonSdkPayload::decode(bytes).unwrap();

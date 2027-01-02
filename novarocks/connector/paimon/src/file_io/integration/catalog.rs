@@ -31,7 +31,7 @@ fn schema(id: i64, name: &str, created: i64) -> String {
         "version":3,"id":id,"fields":[{"id":0,"name":"id","type":"INT"},
             {"id":1,"name":name,"type":"STRING"}],
         "highestFieldId":1,"partitionKeys":[],"primaryKeys":[],
-        "options":{"file.format":"parquet"},"comment":null,"timeMillis":created
+        "options":{"file.format":"parquet","owner":"spark"},"comment":null,"timeMillis":created
     })
     .to_string()
 }
