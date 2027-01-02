@@ -216,6 +216,10 @@ pub(super) fn project_bindings(
     } else {
         None
     };
+    // A FULL JOIN cannot accept filters from above. Keep computed
+    // outputs (including its USING columns) materialized once here.
+    // Design: ADR-0390 (docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)
+    let full_join = matches!(&input.op, Operator::LogicalJoin(join) if join.join_type == crate::common::JoinKind::FullOuter);
     let mut bindings = HashMap::new();
     for item in project_items {
         if item.output_column_id == ColumnId::UNSET {
@@ -231,7 +235,8 @@ pub(super) fn project_bindings(
             {
                 Some(item.expr)
             }
-            _ if checked_outer.is_none()
+            _ if !full_join
+                && checked_outer.is_none()
                 && super::can_pass(arena.effects(item.expr))
                 && scalar_expr::all_column_refs_match(arena, item.expr, |id, _| {
                     input_ids.contains(&id)
