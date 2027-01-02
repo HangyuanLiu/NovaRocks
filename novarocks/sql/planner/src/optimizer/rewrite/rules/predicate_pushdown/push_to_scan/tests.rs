@@ -415,7 +415,7 @@ fn ordered_parts(arena: &ScalarArena, filter: &OptExpr) -> Vec<crate::optimizer:
 }
 
 #[test]
-fn scan_preserves_fallible_prefix_and_moves_independent_guards() {
+fn scan_moves_deterministic_terms_in_order_across_a_retained_wait() {
     let checked = eq(
         crate::common::binary_operator::test_operator(
             BinOp::Div,
@@ -452,8 +452,8 @@ fn scan_preserves_fallible_prefix_and_moves_independent_guards() {
         };
         let residual = ordered_parts(&ctx.scalar_arena().borrow(), &out);
         if wait_first {
-            assert_eq!(scan.predicates, [parts[1]]);
-            assert_eq!(residual, [parts[0], parts[2]]);
+            assert_eq!(scan.predicates, parts[1..]);
+            assert_eq!(residual, [parts[0]]);
         } else {
             assert_eq!(scan.predicates, parts[..2]);
             assert_eq!(residual, parts[2..]);

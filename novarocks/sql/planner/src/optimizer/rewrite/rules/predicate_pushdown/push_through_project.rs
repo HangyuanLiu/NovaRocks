@@ -15,15 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! PushDownPredicateProject — `Filter(Project)` rewrite.
-//!
-//! Pushes conjuncts that reference only pass-through (i.e. bare
-//! `ColumnRef`) projection items below the Project, leaving conjuncts
-//! that touch computed expressions as a residual Filter above. One step
-//! only — the rewrite pipeline's bottom-up walker will push further at the
-//! next round.
-//!
-//! Migrated to `OptExpr` / `LogicalRewriteRule`.
+//! Inline deterministic projection items one conjunct at a time.
+//! A computed item must have one use, including a shared BETWEEN probe.
 
 use crate::compiler::SqlCompileError;
 use std::collections::HashMap;
@@ -124,17 +117,15 @@ impl LogicalRewriteRule for PushDownPredicateProject {
         scalar_expr::split_conjuncts(&arena, filter.predicate, &mut conjuncts);
         let mut pushable = Vec::new();
         let mut remaining = Vec::new();
-        let mut blocked = false;
+
         for conjunct in conjuncts {
-            if super::can_move_filter(arena.effects(conjunct), blocked)
-                && let Some(rewritten) =
-                    remap_scalar(&mut arena, conjunct, &bindings, &ctx.control_view())?
-                && super::can_move_filter(arena.effects(rewritten), blocked)
+            if super::can_pass(arena.effects(conjunct))
+                && let Some(rewritten) = inline_predicate(&mut arena, conjunct, &bindings, ctx)?
+                && super::can_pass(arena.effects(rewritten))
             {
                 pushable.push(rewritten);
             } else {
                 remaining.push(conjunct);
-                blocked = true;
             }
         }
 
@@ -238,6 +229,14 @@ pub(super) fn project_bindings(
             {
                 Some(item.expr)
             }
+            _ if checked_outer.is_none()
+                && super::can_pass(arena.effects(item.expr))
+                && scalar_expr::all_column_refs_match(arena, item.expr, |id, _| {
+                    input_ids.contains(&id)
+                }) =>
+            {
+                Some(item.expr)
+            }
             _ => None,
         };
         bindings
@@ -246,6 +245,71 @@ pub(super) fn project_bindings(
             .or_insert(input);
     }
     bindings
+}
+
+pub(super) fn inline_predicate(
+    arena: &mut ScalarArena,
+    term: ScalarId,
+    bindings: &HashMap<ColumnId, Option<ScalarId>>,
+    ctx: &RewriteContext,
+) -> Result<Option<ScalarId>, SqlCompileError> {
+    let mut uses = HashMap::new();
+    if !scalar_expr::all_column_refs_match(arena, term, |id, _| {
+        let Some(&Some(input)) = bindings.get(&id) else {
+            return false;
+        };
+        if !matches!(
+            arena.node(input),
+            ScalarNode::ColumnRef(_) | ScalarNode::Literal(_) | ScalarNode::Constant(_)
+        ) {
+            *uses.entry(id).or_insert(0usize) += 1;
+        }
+        true
+    }) {
+        return Ok(None);
+    }
+    let mut repeated = uses.into_iter().filter(|(_, count)| *count > 1);
+    let Some((id, count)) = repeated.next() else {
+        return remap_scalar(arena, term, bindings, &ctx.control_view());
+    };
+    // The analyzer expands a bare BETWEEN probe to two references.
+    // Restore its single evaluation when it becomes a computed expression.
+    if count != 2
+        || repeated.next().is_some()
+        || crate::common::binary_operator::scalar_inclusive_range(arena, term)
+            .and_then(|(probe, _, _)| scalar_expr::column_id(arena, probe))
+            != Some(id)
+    {
+        return Ok(None);
+    }
+    let initializer = bindings[&id].expect("checked reference");
+    let factory = ctx.column_ref_factory().ok_or_else(|| {
+        SqlCompileError::InvalidRequest(
+            "BETWEEN substitution requires the query column factory".into(),
+        )
+    })?;
+    let binding = factory
+        .borrow_mut()
+        .create_local_binding()
+        .ok_or(SqlCompileError::ResourceExhausted)?;
+    let control = ctx.control_view();
+    let local = arena.intern_observed(
+        ScalarNode::LocalValue(binding),
+        arena.value_type(initializer).clone(),
+        &control,
+    )?;
+    let mut inputs = bindings.clone();
+    inputs.insert(id, Some(local));
+    let body = candidate_or_none!(remap_scalar(arena, term, &inputs, &control)?);
+    Ok(Some(arena.intern_observed(
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        },
+        arena.value_type(body).clone(),
+        &control,
+    )?))
 }
 
 #[recursive::recursive]
@@ -258,12 +322,35 @@ pub(super) fn remap_scalar(
     let node = arena.node(expr).clone();
     let value_type = arena.value_type(expr).clone();
     Ok(match node {
-        ScalarNode::Let { .. } | ScalarNode::StaticMark | ScalarNode::LocalValue(_) => None,
-        ScalarNode::ColumnRef(column_id) => bindings
-            .get(&column_id)
-            .copied()
-            .flatten()
-            .filter(|&input| arena.value_type(input) == &value_type),
+        ScalarNode::StaticMark => None,
+        ScalarNode::LocalValue(_) => Some(expr),
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        } => {
+            let initializer =
+                candidate_or_none!(remap_scalar(arena, initializer, bindings, control)?);
+            let body = candidate_or_none!(remap_scalar(arena, body, bindings, control)?);
+            Some(arena.intern_observed(
+                ScalarNode::Let {
+                    binding,
+                    initializer,
+                    body,
+                },
+                value_type,
+                control,
+            )?)
+        }
+        ScalarNode::ColumnRef(column_id) => {
+            let input = candidate_or_none!(bindings.get(&column_id).copied().flatten());
+            value_type
+                .same_physical_binding_ignoring_root_nullability_observed(
+                    arena.value_type(input),
+                    || Ok::<(), SqlCompileError>(()),
+                )?
+                .then_some(input)
+        }
         ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {
             Some(expr)
         }

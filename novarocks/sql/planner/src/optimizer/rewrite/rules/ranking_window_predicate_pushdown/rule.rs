@@ -130,12 +130,9 @@ impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
         let arena = arena.borrow();
         let counter = group.unordered_row_number(&arena);
 
-        // Dropping a row must not hide effects from any part of the retained
-        // predicate or projection. A counter only crosses a direct projection.
-        if !arena
-            .effects(filter.predicate)
-            .expression
-            .permits_earlier_evaluation()
+        // A rank bound limits the partition independently of other terms.
+        // Keep the full filter above it and never skip an internal assertion.
+        if arena.effects(filter.predicate).has_internal_assertion
             || project.is_some_and(|project| {
                 project.items.iter().any(|item| {
                     !arena
@@ -230,7 +227,9 @@ pub(crate) fn rank_upper_bound(
     let mut conjuncts = Vec::new();
     scalar_expr::split_conjuncts(arena, predicate, &mut conjuncts);
     for conj in conjuncts {
-        if let Some(k) = conjunct_upper_bound(arena, conj, rank_col) {
+        if arena.effects(conj).expression.permits_earlier_evaluation()
+            && let Some(k) = conjunct_upper_bound(arena, conj, rank_col)
+        {
             best = Some(best.map_or(k, |b| b.min(k)));
         }
     }

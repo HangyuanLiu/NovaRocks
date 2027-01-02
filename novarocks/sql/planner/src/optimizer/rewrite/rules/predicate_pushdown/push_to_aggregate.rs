@@ -163,7 +163,7 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
         scalar_expr::split_conjuncts(&arena, filter_op.predicate, &mut conjuncts);
         let mut pushable = Vec::new();
         let mut remaining = Vec::new();
-        let mut blocked = false;
+
         for conjunct in conjuncts {
             let effects = arena.effects(conjunct);
             let mut uses_group_key = false;
@@ -172,11 +172,14 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
                 group_keys.get(&id).is_some_and(|&key_type| key_type == ty)
             });
             // A constant term does not prove which original groups survive.
-            if super::can_move_filter(effects, blocked) && matches_input && uses_group_key {
+            if super::can_pass(effects)
+                && matches_input
+                && uses_group_key
+                && super::key_allows(&arena, conjunct)
+            {
                 pushable.push(conjunct);
             } else {
                 remaining.push(conjunct);
-                blocked = true;
             }
         }
 

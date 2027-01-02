@@ -32,6 +32,8 @@
 
 pub(crate) mod classifier;
 pub(crate) mod deriver;
+mod key;
+pub(crate) mod merge_filters;
 pub(crate) mod move_around;
 pub(crate) mod predicate_group;
 pub(crate) mod push_through_project;
@@ -43,17 +45,18 @@ pub(crate) mod semi_anti_condition;
 
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 
-/// Safe terms can pass a retained guard. A fallible term needs every
-/// preceding guard at its new location, even if the last term moved.
-fn can_move_filter(effects: crate::analysis::scalar_effects::ScalarEffects, blocked: bool) -> bool {
-    effects.is_deterministic()
-        && !effects.has_internal_assertion
-        && (!blocked || !effects.may_fail())
+/// Moving a conjunct does not create a new implication. Join matching
+/// and inference have additional requirements at their respective sites.
+pub(crate) fn can_pass(effects: crate::analysis::scalar_effects::ScalarEffects) -> bool {
+    effects.is_deterministic() && !effects.has_internal_assertion
 }
+
+pub(crate) use key::key_allows;
 
 /// Every predicate-pushdown rule in canonical application order.
 pub(crate) fn predicate_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     vec![
+        Box::new(merge_filters::MergeFilters),
         Box::new(push_to_scan::PushDownPredicateScan),
         Box::new(push_through_project::PushDownPredicateProject),
         Box::new(push_to_aggregate::PushDownPredicateAggregate),

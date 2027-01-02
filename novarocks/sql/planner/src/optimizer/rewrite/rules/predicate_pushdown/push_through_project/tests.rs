@@ -299,9 +299,8 @@ fn rewrites_qualified_alias_predicate_before_pushdown() {
 }
 
 // Test 2: SELECT a+1 AS x FROM t WHERE x = 5
-// No conjuncts are pushable; rule must return Unchanged.
 #[test]
-fn does_not_push_through_computed_projection() {
+fn inlines_a_single_use_computed_projection() {
     let mut arena = ScalarArena::new();
     let a_id = col_id(1);
     let x_id = col_id(2);
@@ -345,10 +344,17 @@ fn does_not_push_through_computed_projection() {
         .is_some()
     );
     let result = rule.apply(filter, &mut ctx).unwrap();
-    assert!(
-        matches!(result, RewriteResult::Unchanged),
-        "should not push through a computed projection"
-    );
+    let RewriteResult::Changed(out) = result else {
+        panic!("expected a pushed comparison")
+    };
+    let Operator::LogicalFilter(filter) = &out.unary_input().op else {
+        panic!("missing filter")
+    };
+    let arena = ctx.scalar_arena();
+    let arena = arena.borrow();
+    let (_, [left, _]) =
+        crate::common::binary_operator::scalar_comparison(&arena, filter.predicate).unwrap();
+    assert_eq!(left, computed_id);
 }
 
 // Test 4: WHERE 1=1 (constant predicate, no column refs).
@@ -373,7 +379,7 @@ fn pushes_constant_predicate_through_project() {
     }
 }
 
-// Test 3: AND of a pass-through ref (a = 1) and a computed-expr ref (x = 1)
+// Test 3: AND of a pass-through ref (a = 1) and a repeated computed expression (x = x)
 // Expected shape: Filter(Project(Filter(Scan)))
 #[test]
 fn partial_pushdown_through_project() {
@@ -421,7 +427,7 @@ fn partial_pushdown_through_project() {
     );
     let pred = and(
         eq(col_ref("a", a_id), int_lit(1)),
-        eq(col_ref("x", x_id), int_lit(1)),
+        eq(col_ref("x", x_id), col_ref("x", x_id)),
     );
     let filter = filter_opt(&mut arena, pred, project);
     let rule = PushDownPredicateProject;
@@ -673,7 +679,7 @@ fn filter_can_eliminate_rows_before_strict_or_catching_cast_without_omitting_pro
 }
 
 #[test]
-fn mv_sum_finish_keeps_invocation_data_and_only_moves_independent_filters() {
+fn mv_sum_finish_keeps_invocation_data_when_inlined() {
     use novarocks_functions::{
         FunctionArgument, FunctionBindingRequest, FunctionResultType, FunctionValueType,
         MvNumericKernel,
@@ -765,15 +771,73 @@ fn mv_sum_finish_keeps_invocation_data_and_only_moves_independent_filters() {
             .apply(filter, &mut make_ctx(arena))
             .unwrap();
         match (filter_column, result) {
-            (1, RewriteResult::Changed(out)) => {
+            (_, RewriteResult::Changed(out)) => {
                 let Operator::LogicalProject(project) = &out.op else {
                     panic!("lost original projection")
                 };
                 assert!(project.items.iter().any(|item| item.expr == call));
                 assert!(matches!(out.unary_input().op, Operator::LogicalFilter(_)));
             }
-            (2, RewriteResult::Unchanged) => {}
             (_, other) => panic!("unexpected filter on {filter_name}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn between_substitutes_a_computation_once_and_preserves_the_local_across_renaming() {
+    use crate::common::binary_operator::{scalar_inclusive_range, test_operator};
+    use novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
+    let mut arena = ScalarArena::new();
+    let probe = col_ref("x", col_id(2));
+    let range = test_operator(
+        crate::common::BooleanOp::ExpandedConjunction,
+        test_operator(BinOp::Le, int_lit(1), probe.clone(), OutputNull),
+        test_operator(BinOp::Le, probe, int_lit(5), OutputNull),
+        OutputNull,
+    );
+    let sum = test_operator(BinOp::Add, col_ref("a", col_id(1)), int_lit(1), OutputNull);
+    let [predicate, input, renamed] = [range, sum, col_ref("b", col_id(3))].map(|expr| {
+        crate::planner::optimizer_bridge::scalar::intern_typed(
+            &mut arena,
+            &expr,
+            crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+        )
+        .unwrap()
+    });
+    let mut ctx = RewriteContext::for_query(std::iter::empty::<String>());
+    ctx.set_column_ref_factory(Rc::new(RefCell::new(
+        crate::column_id::ColumnRefFactory::default(),
+    )));
+    let once = inline_predicate(
+        &mut arena,
+        predicate,
+        &HashMap::from([(col_id(2), Some(input))]),
+        &ctx,
+    )
+    .unwrap()
+    .unwrap();
+    let twice = remap_scalar(
+        &mut arena,
+        once,
+        &HashMap::from([(col_id(1), Some(renamed))]),
+        &ctx.control_view(),
+    )
+    .unwrap()
+    .unwrap();
+    let ScalarNode::Let {
+        binding,
+        initializer,
+        body,
+    } = arena.node(twice)
+    else {
+        panic!("expected a shared initializer")
+    };
+    assert_eq!(
+        crate::common::binary_operator::scalar_operands(&arena, *initializer)
+            .unwrap()
+            .1[0],
+        renamed
+    );
+    let (local, _, _) = scalar_inclusive_range(&arena, *body).unwrap();
+    assert!(matches!(arena.node(local),ScalarNode::LocalValue(id) if id==binding));
 }

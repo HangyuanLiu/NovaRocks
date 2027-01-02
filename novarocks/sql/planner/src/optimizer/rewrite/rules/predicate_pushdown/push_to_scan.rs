@@ -103,10 +103,10 @@ impl LogicalRewriteRule for PushDownPredicateScan {
             let mut conjuncts = Vec::new();
             scalar_expr::split_conjuncts(&arena, filter.predicate, &mut conjuncts);
             let mut seen = HashSet::new();
-            let mut blocked = false;
+
             for conjunct in conjuncts {
                 let effects = arena.effects(conjunct);
-                if super::can_move_filter(effects, blocked)
+                if super::can_pass(effects)
                     && scalar_expr::all_column_refs_match(&arena, conjunct, |id, ty| {
                         columns
                             .get(&id)
@@ -120,7 +120,6 @@ impl LogicalRewriteRule for PushDownPredicateScan {
                     }
                 } else {
                     remaining.push(conjunct);
-                    blocked = true;
                 }
             }
             if pushed.is_empty() {

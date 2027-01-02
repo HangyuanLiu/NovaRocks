@@ -295,13 +295,16 @@ fn aggregate_moves_independent_group_guards_in_both_orders() {
                     residual.predicate,
                     &mut terms,
                 );
-                assert_eq!(terms, [checked, checked_key]);
+                assert_eq!(terms, [checked]);
                 let aggregate = out.unary_input();
                 assert!(matches!(aggregate.op, Operator::LogicalAggregate(_)));
                 let Operator::LogicalFilter(pushed) = &aggregate.unary_input().op else {
                     panic!("guard moves below the Aggregate");
                 };
-                assert_eq!(pushed.predicate, guard);
+                assert_eq!(
+                    scalar_expr::conjuncts(&ctx.scalar_arena().borrow(), pushed.predicate),
+                    [guard, checked_key]
+                );
             }
             other => panic!("unexpected rewrite: {other:?}"),
         }

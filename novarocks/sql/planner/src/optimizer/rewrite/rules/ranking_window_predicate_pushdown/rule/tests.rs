@@ -977,7 +977,7 @@ fn decimal_cast_typed(
 }
 
 #[test]
-fn throwing_rank_residual_preserves_complete_window_input() {
+fn throwing_rank_residual_keeps_the_partition_limit() {
     use novarocks_scalar_types::DecimalOverflowPolicy as Policy;
     for policy in [Policy::OutputNull, Policy::ReportError] {
         let rank = ColumnId::new_for_test(1);
@@ -995,7 +995,7 @@ fn throwing_rank_residual_preserves_complete_window_input() {
                 output_col(rank, "rn"),
             ],
         );
-        // A finite rank bound must not hide a CAST overflow on a later row.
+        // A sibling CAST does not change the upper bound.
         let checked = TypedExpr {
             kind: ExprKind::IsNull {
                 expr: novarocks_sql_parser::ast::AstBox::new(decimal_cast_typed(
@@ -1021,11 +1021,7 @@ fn throwing_rank_residual_preserves_complete_window_input() {
         let rule = RankingWindowPredicatePushdownRule;
         assert!(rule.matches(&plan, &ctx));
         let result = rule.apply(plan, &mut ctx).unwrap();
-        if policy == Policy::ReportError {
-            assert!(matches!(result, RewriteResult::Unchanged));
-        } else {
-            assert_eq!(extract_sort_from_changed(result).partition_limit, Some(1));
-        }
+        assert_eq!(extract_sort_from_changed(result).partition_limit, Some(1));
     }
 }
 

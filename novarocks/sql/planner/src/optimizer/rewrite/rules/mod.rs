@@ -108,6 +108,7 @@ mod tests {
                 "EliminateUniqueAggregate",
                 "FoldConstant",
                 "JoinPredicateMoveAround",
+                "MergeFilters",
                 "PruneAggregateColumns",
                 "PruneCTEAnchorColumns",
                 "PruneCTEConsumeColumns",
