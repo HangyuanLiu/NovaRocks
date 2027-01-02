@@ -470,6 +470,38 @@ fn a_target_without_an_answer_keeps_the_reference_from_running_ahead() {
 }
 
 #[test]
+fn a_case_with_no_steps_for_the_selected_engine_cannot_count_as_executed() {
+    let local = step(1, &["@skip_trino=local conversion"], READ);
+    let reference = step(2, &["@only_trino=true"], READ);
+    let mut steps = vec![local];
+    assert!(!has_engine_work(&steps, Engine::Trino));
+    assert!(has_engine_work(&steps, Engine::NovaRocks));
+    steps.push(reference);
+    assert!(has_engine_work(&steps, Engine::Trino));
+    assert!(!has_engine_work(&steps[1..], Engine::NovaRocks));
+    let mut native = step(3, &[], "CREATE TABLE t (n BIGINT)");
+    native.meta.mysql_native = Some(crate::types::MySqlNative::Prepare);
+    assert!(has_engine_work(&[native], Engine::Trino));
+}
+
+#[test]
+fn a_reference_run_leaves_target_only_rows_for_the_target_to_check() {
+    let local = step(1, &["@skip_trino=local conversion"], READ);
+    let mut run = Run::new(&[], &[]).recorded(&[(1, 7)]);
+    run.replay.with_target = false;
+    run.replay.begin_step(&local, &local).unwrap();
+    run.replay.run_without_target();
+    let report = run.finish(&local);
+    assert_eq!(report.outcome, StepOutcome::NotComparable);
+    assert_eq!(report.expectation_gap, None);
+    assert!(run.sent().is_empty());
+
+    let mut both = Run::new(&[(READ, Rows(vec![8]))], &[]).recorded(&[(1, 7)]);
+    assert_eq!(both.step(&local).outcome, StepOutcome::Different);
+    assert_eq!(both.sent(), ["novarocks: SELECT n FROM t"]);
+}
+
+#[test]
 fn state_only_the_target_received_makes_later_steps_not_comparable() {
     let same = [("SELECT", Rows(vec![1])), ("CALL", Command("CALL"))];
     let mut run = Run::new(&same, &same).recorded(&[(2, 1)]);

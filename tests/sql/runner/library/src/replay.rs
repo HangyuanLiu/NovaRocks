@@ -548,7 +548,12 @@ impl CaseReplay {
             policy: &step.policy,
             case: inputs.case,
             compares_engines: self.compares_engines(),
-            expectation: inputs.expectation.of_step(&step.step),
+            // A single-engine run cannot check rows owned exclusively by the other engine.
+            expectation: match step.policy.only_on {
+                Some(Engine::NovaRocks) if !self.with_target => Expectation::None,
+                Some(Engine::Trino) if self.runner.is_none() => Expectation::None,
+                _ => inputs.expectation.of_step(&step.step),
+            },
             order_sensitive_default: inputs.order_sensitive_default,
             float_epsilon_default: inputs.float_epsilon_default,
             reference_names: inputs.reference_names,
@@ -719,6 +724,14 @@ impl CaseReplay {
             .map(|reference| lock(reference).drop_databases())
             .unwrap_or_default()
     }
+}
+
+/// A standalone native readback is work even if no SQL runs on the selected engine.
+pub(crate) fn has_engine_work(steps: &[SqlStep], engine: Engine) -> bool {
+    steps.iter().any(|step| {
+        step.meta.mysql_native.is_some()
+            || (!step.sql.is_empty() && StepPolicy::from_meta(&step.meta).runs_on(engine))
+    })
 }
 
 /// Runs one case on the reference alone.

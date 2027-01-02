@@ -480,10 +480,17 @@ impl Fixture {
             )?;
             ensure!(rows.len() == 1 && rows[0][0] == epoch);
             let log = self.data("clock_read")?;
-            let last = log.last().context("missing clock statement")?;
-            ensure!(rows[0][1].to_string().trim_matches('"') == last[0]);
-            ensure!(connections.insert(last[0].clone()));
-            ensure!(last[1].contains("/*") == (catalog == "live"));
+            // Session time zones can reorder general_log.event_time across
+            // connections. The view reports the executing connection itself.
+            let id = rows[0][1].to_string();
+            let id = id.trim_matches('"');
+            let entry = log
+                .iter()
+                .find(|r| r[0] == id)
+                .context("missing clock statement on the observed connection")?;
+            ensure!(connections.insert(entry[0].clone()));
+            ensure!(log.len() == connections.len(), "unexpected clock execution");
+            ensure!(entry[1].contains("/*") == (catalog == "live"));
         }
         query(actor, &format!("DESCRIBE unplaced.{db}.durations"))?;
         let failed = actor.execute(&format!("SELECT count(*) FROM unplaced.{db}.durations"))?;
