@@ -978,6 +978,8 @@ fn tag_window_only_requests_dependencies_of_retained_calls() {
     let rules = ColumnDemand {
         arena: &arena,
         prune_windows: false,
+        early: false,
+        prune_ctes: true,
         prune_row_patterns: true,
         prune_projects: true,
         prune_aggregates: true,
@@ -1857,4 +1859,33 @@ fn stacked_windows_retain_arguments_order_and_variable_frame_inputs() {
         scan_required_columns(tagged.unary_input().unary_input()),
         &needed_set(&[1, 2, 3])
     );
+}
+
+#[test]
+fn early_window_pruning_respects_rule_switches_and_leaves_no_demand() {
+    use crate::optimizer::rewrite::rules::column_pruning::prune_before_filters;
+    for disabled in [None, Some("TagRequiredColumns"), Some("PruneWindowColumns")] {
+        let arena = make_arena();
+        let mut project = make_project_with_columns(
+            &arena,
+            vec![make_output_column(ColumnId::new_for_test(1), "a")],
+        );
+        project.children[0] = row_number_window(&arena);
+        let mut ctx = RewriteContext::for_query(disabled.into_iter().map(str::to_owned));
+        ctx.set_scalar_arena(arena);
+        let plan = prune_before_filters(project, &mut ctx, PruningPass::BeforePushdown).unwrap();
+        assert_eq!(
+            matches!(plan.unary_input().op, Operator::LogicalWindow(_)),
+            disabled.is_some()
+        );
+        let mut subtree = &plan;
+        loop {
+            assert!(subtree.required_output_columns.is_none());
+            let Some(input) = subtree.children.first() else {
+                break;
+            };
+            subtree = input;
+        }
+        assert!(matches!(subtree.op, Operator::LogicalScan(_)));
+    }
 }

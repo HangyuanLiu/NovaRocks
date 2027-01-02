@@ -1854,6 +1854,10 @@ Predicate derivation, movement, and pushdown in optimized plans
 - `sql-case:optimizer/derive_join_not_null_inner`
 - `sql-case:optimizer/derive_join_not_null_leftsemi`
 - `sql-case:optimizer/filter_join_scan_counts`
+- `sql-case:optimizer/filter_on_equal_keys`
+- `sql-case:optimizer/filter_pushdown_bad_values`
+- `sql-case:optimizer/filter_through_joins`
+- `sql-case:optimizer/filter_through_relations`
 - `sql-case:optimizer/join_residual_effects`
 - `sql-case:optimizer/outer_join_filter_order`
 - `sql-case:optimizer/predicate_pushdown_scan_disabled_dist`

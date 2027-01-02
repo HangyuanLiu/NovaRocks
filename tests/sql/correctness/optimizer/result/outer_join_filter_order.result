@@ -1,7 +1,3 @@
--- query 10
--- types	bigint	bigint	bigint	bigint
-k	x	k	w
-
 -- query 11
 -- types	bigint	bigint	bigint	bigint
 k	x	k	w

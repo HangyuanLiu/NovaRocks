@@ -40,6 +40,9 @@ pub(crate) mod push_through_project;
 pub(crate) mod push_to_aggregate;
 pub(crate) mod push_to_join;
 pub(crate) mod push_to_scan;
+pub(crate) mod push_to_set_operation;
+pub(crate) mod push_to_table_function;
+pub(crate) mod push_to_window;
 pub(crate) mod row_guarantee;
 pub(crate) mod semi_anti_condition;
 
@@ -60,6 +63,9 @@ pub(crate) fn predicate_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
         Box::new(push_to_scan::PushDownPredicateScan),
         Box::new(push_through_project::PushDownPredicateProject),
         Box::new(push_to_aggregate::PushDownPredicateAggregate),
+        Box::new(push_to_window::PushDownPredicateWindow),
+        Box::new(push_to_table_function::PushDownPredicateTableFunction),
+        Box::new(push_to_set_operation::PushDownPredicateSetOperation),
         Box::new(push_to_join::PushDownPredicateJoin),
         Box::new(semi_anti_condition::PushSemiAntiRightOnlyCondition),
     ]

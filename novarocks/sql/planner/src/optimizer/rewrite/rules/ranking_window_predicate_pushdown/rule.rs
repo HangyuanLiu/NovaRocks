@@ -19,7 +19,7 @@ use crate::compiler::SqlCompileError;
 
 use crate::column_id::ColumnId;
 use crate::common::BinOp;
-use crate::optimizer::operator::{Operator, ScalarWindowSpec, SortOp};
+use crate::optimizer::operator::{Operator, ProjectOp, ScalarWindowSpec, SortOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
@@ -29,6 +29,16 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId, SortKey};
 use crate::optimizer::scalar_expr;
 
 pub(crate) struct RankingWindowPredicatePushdownRule;
+
+pub(crate) fn permits_rank_limit(project: &ProjectOp, arena: &ScalarArena, counter: bool) -> bool {
+    project.items.iter().all(|item| {
+        arena
+            .effects(item.expr)
+            .expression
+            .permits_earlier_evaluation()
+            && (!counter || scalar_expr::column_id(arena, item.expr).is_some())
+    })
+}
 
 /// Map a window function name to its SQL-owned `SqlTopNType` variant.
 /// Returns `None` for non-ranking functions (e.g. avg, sum, lead, lag).
@@ -133,15 +143,7 @@ impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
         // A rank bound limits the partition independently of other terms.
         // Keep the full filter above it and never skip an internal assertion.
         if arena.effects(filter.predicate).has_internal_assertion
-            || project.is_some_and(|project| {
-                project.items.iter().any(|item| {
-                    !arena
-                        .effects(item.expr)
-                        .expression
-                        .permits_earlier_evaluation()
-                        || (counter && scalar_expr::column_id(&arena, item.expr).is_none())
-                })
-            })
+            || project.is_some_and(|project| !permits_rank_limit(project, &arena, counter))
         {
             return Ok(RewriteResult::Unchanged);
         }

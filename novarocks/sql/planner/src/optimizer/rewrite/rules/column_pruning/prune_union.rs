@@ -30,6 +30,7 @@
 use crate::compiler::SqlCompileError;
 use std::collections::HashSet;
 
+#[cfg(test)]
 use arrow::datatypes::DataType;
 
 use crate::analysis::OutputColumn;
@@ -119,26 +120,27 @@ impl LogicalRewriteRule for PruneUnionColumns {
             .map(|idx| node.output_columns[*idx].clone())
             .collect();
 
-        let new_child_output_columns = if node.child_output_columns.is_empty() {
-            Vec::new()
-        } else {
-            children
-                .iter()
-                .enumerate()
-                .map(|(child_idx, child)| {
-                    let existing = node
-                        .child_output_columns
-                        .get(child_idx)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
-                    let current = child_output_columns_from_expr(child, existing);
-                    keep_positions
-                        .iter()
-                        .filter_map(|idx| current.get(*idx).cloned())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
-        };
+        // Branch projections may already have removed unneeded columns.
+        // Select original positions once, then synchronize renamed symbols
+        // with the branch at its actual width.
+        let mut new_child_output_columns = Vec::new();
+        for (child, existing) in children.iter().zip(&node.child_output_columns) {
+            let ids = collect_output_ids_ordered_opt(child);
+            let mut retained = Vec::with_capacity(keep_positions.len());
+            for (ordinal, &position) in keep_positions.iter().enumerate() {
+                let mut column = existing
+                    .get(position)
+                    .ok_or("Missing UNION input column")?
+                    .clone();
+                if ids.len() == existing.len() {
+                    column.column_id = ids[position];
+                } else if ids.len() == keep_positions.len() {
+                    column.column_id = ids[ordinal];
+                }
+                retained.push(column);
+            }
+            new_child_output_columns.push(retained);
+        }
         let output_changed = new_output_columns.len() != original_len;
         let child_output_changed = !node.child_output_columns.is_empty()
             && !nested_output_column_ids_eq(&node.child_output_columns, &new_child_output_columns);
@@ -157,38 +159,6 @@ impl LogicalRewriteRule for PruneUnionColumns {
             required_output_columns,
         }))
     }
-}
-
-fn child_output_columns_from_expr(child: &OptExpr, existing: &[OutputColumn]) -> Vec<OutputColumn> {
-    let ids = collect_output_ids_ordered_opt(child);
-    if ids.is_empty() {
-        return existing.to_vec();
-    }
-    ids.into_iter()
-        .enumerate()
-        .map(|(idx, id)| {
-            existing
-                .iter()
-                .find(|column| column.column_id == id)
-                .cloned()
-                .or_else(|| {
-                    existing.get(idx).cloned().map(|mut column| {
-                        column.column_id = id;
-                        column
-                    })
-                })
-                .unwrap_or_else(|| OutputColumn {
-                    column_id: id,
-                    name: format!("col_{}", idx + 1),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Null,
-                        true,
-                    ),
-
-                    is_internal: false,
-                })
-        })
-        .collect()
 }
 
 fn nested_output_column_ids_eq(left: &[Vec<OutputColumn>], right: &[Vec<OutputColumn>]) -> bool {

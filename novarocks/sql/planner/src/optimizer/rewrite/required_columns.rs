@@ -64,28 +64,43 @@ struct ColumnDemand<'a> {
     prune_unions: bool,
     prune_windows: bool,
     prune_row_patterns: bool,
+    prune_ctes: bool,
+    early: bool,
 }
 
-fn tag_with_rules(
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PruningPass {
+    MarkConsumers,
+    BeforePushdown,
+    Full,
+}
+
+pub(super) fn tag_with_rules(
     expr: OptExpr,
     ctx: &RewriteContext<'_>,
-    parent_needed: Option<HashSet<ColumnId>>,
+    pass: PruningPass,
 ) -> OptExpr {
     let arena = ctx.scalar_arena();
     tag(
         expr,
         ColumnDemand {
             arena: &arena.borrow(),
-            prune_aggregates: ctx.is_rule_enabled("PruneAggregateColumns"),
+            prune_aggregates: pass != PruningPass::BeforePushdown
+                && ctx.is_rule_enabled("PruneAggregateColumns"),
+            early: pass != PruningPass::Full,
+            prune_ctes: ctx.is_rule_enabled("PruneCTEConsumeColumns")
+                && ctx.is_rule_enabled("PruneCTEProduceColumns"),
             prune_projects: ctx.is_rule_enabled("PruneProjectColumns"),
             prune_unions: ctx.is_rule_enabled("PruneUnionColumns"),
             prune_windows: ctx.is_rule_enabled("PruneWindowColumns"),
-            prune_row_patterns: ctx.is_rule_enabled("PruneRowPatternColumns"),
+            prune_row_patterns: pass == PruningPass::Full
+                && ctx.is_rule_enabled("PruneRowPatternColumns"),
         },
-        parent_needed,
+        None,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn tag_required_columns(
     expr: OptExpr,
     arena: &ScalarArena,
@@ -100,6 +115,8 @@ pub(crate) fn tag_required_columns(
             prune_unions: true,
             prune_windows: true,
             prune_row_patterns: true,
+            early: false,
+            prune_ctes: true,
         },
         parent_needed,
     )
@@ -130,7 +147,7 @@ fn tag(
         Operator::LogicalSort(_) => tag_sort(expr, demand, parent_needed),
         Operator::LogicalLimit(_) => tag_limit(expr, demand, parent_needed),
         Operator::LogicalAggregate(_) => tag_aggregate(expr, demand, parent_needed),
-        Operator::LogicalJoin(_) => tag_join(expr, demand, parent_needed),
+        Operator::LogicalJoin(_) => tag_join(expr, demand, parent_needed.filter(|_| !demand.early)),
         Operator::LogicalUnion(_) => {
             tag_union(expr, demand, parent_needed.filter(|_| demand.prune_unions))
         }
@@ -140,15 +157,21 @@ fn tag(
         Operator::LogicalIntersect(_) => tag_intersect(expr, demand, parent_needed),
         Operator::LogicalExcept(_) => tag_except(expr, demand, parent_needed),
         Operator::LogicalCTEAnchor(_) => tag_cte_anchor(expr, demand, parent_needed),
-        Operator::LogicalCTEConsume(_) => tag_cte_consume(expr, parent_needed),
-        Operator::LogicalCTEProduce(_) => tag_cte_produce(expr, demand, parent_needed),
+        Operator::LogicalCTEConsume(_) => {
+            tag_cte_consume(expr, parent_needed.filter(|_| demand.prune_ctes))
+        }
+        Operator::LogicalCTEProduce(_) => {
+            tag_cte_produce(expr, demand, parent_needed.filter(|_| demand.prune_ctes))
+        }
         Operator::LogicalWindow(_) => tag_window(expr, demand, parent_needed),
         Operator::LogicalRowPattern(_) => tag_row_pattern(
             expr,
             demand,
             parent_needed.filter(|_| demand.prune_row_patterns),
         ),
-        Operator::LogicalRepeat(_) => tag_repeat(expr, demand, parent_needed),
+        Operator::LogicalRepeat(_) => {
+            tag_repeat(expr, demand, parent_needed.filter(|_| !demand.early))
+        }
         // Counts and routes use the complete content identity regardless of
         // the downstream writer projection.
         Operator::LogicalContentApply(_) => OptExpr {
@@ -161,7 +184,7 @@ fn tag(
             required_output_columns: parent_needed,
         },
         Operator::LogicalChangeEventExpand(_) => {
-            tag_change_event_expand(expr, demand, parent_needed)
+            tag_change_event_expand(expr, demand, parent_needed.filter(|_| !demand.early))
         }
         Operator::LogicalTableFunction(_) => tag_table_function(expr, demand, parent_needed),
         Operator::LogicalAssertOneRow(_) => tag_assert_one_row(expr, demand, parent_needed),
@@ -895,7 +918,7 @@ fn collect_cte_producer_needs(expr: &OptExpr, target_id: CteId, acc: &mut HashSe
 /// by the Phase-1 tagging pass.
 ///
 /// **Why we check first-child rather than the root node itself**:
-/// `tag_with_rules(root, ctx, None)` stores `parent_needed = None` on the
+/// `tag_with_rules(root, ctx, PruningPass::Full)` stores `parent_needed = None` on the
 /// root operator (semantics: "all outputs required, no restriction from the
 /// parent"), but it ALWAYS stores `Some(_)` on every *leaf* node (Scan,
 /// Values, GenerateSeries, CTEConsume).  Non-leaf nodes at the root that
@@ -926,7 +949,7 @@ fn subtree_untagged(expr: &OptExpr) -> bool {
 ///
 /// The rule fires once per subtree: `matches` uses [`subtree_untagged`] which
 /// checks the first reachable leaf rather than the root node itself.  This is
-/// necessary because `tag_with_rules(root, ctx, None)` stores `None` on
+/// necessary because `tag_with_rules(root, ctx, PruningPass::Full)` stores `None` on
 /// the root (semantics: "no parent restriction"), but always stores `Some(_)`
 /// on leaf nodes.  After `apply` returns, all leaves carry `Some(_)`, so
 /// `subtree_untagged` returns `false` and the rule does not re-fire.
@@ -971,7 +994,7 @@ impl LogicalRewriteRule for TagRequiredColumns {
         expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        let tagged = tag_with_rules(expr, ctx, None);
+        let tagged = tag_with_rules(expr, ctx, PruningPass::Full);
         Ok(RewriteResult::Changed(tagged))
     }
 }

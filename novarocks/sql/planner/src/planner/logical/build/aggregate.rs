@@ -851,7 +851,7 @@ pub(super) fn rewrite_group_by_expr_refs(
     })
 }
 
-fn rewrite_expr_children_with<E>(
+pub(super) fn rewrite_expr_children_with<E>(
     expr: &TypedExpr,
     mut rewrite_child: impl FnMut(&TypedExpr) -> Result<TypedExpr, E>,
 ) -> Result<TypedExpr, E> {

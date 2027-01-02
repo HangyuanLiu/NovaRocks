@@ -1,0 +1,54 @@
+-- query 3
+-- types	bigint
+n
+1
+2
+
+-- query 4
+-- types	bigint
+n
+1
+2
+2
+
+-- query 5
+-- types	bigint
+n
+2
+
+-- query 6
+-- types	bigint
+n
+1
+2
+
+-- query 7
+-- types	bigint
+n
+1
+2
+2
+
+-- query 8
+-- types	bigint
+n
+2
+2
+
+-- query 9
+-- types	bigint
+n
+2
+
+-- query 10
+-- types	bigint
+n
+
+-- query 11
+-- types	double
+x
+
+-- query 12
+-- types	bigint
+n
+2

@@ -27,6 +27,7 @@ pub(crate) struct RewriteStage {
     name: &'static str,
     phase: RewritePhase,
     rules: Vec<Box<dyn LogicalRewriteRule>>,
+    prune_before_filters: bool,
 }
 
 impl RewriteStage {
@@ -35,7 +36,17 @@ impl RewriteStage {
         phase: RewritePhase,
         rules: Vec<Box<dyn LogicalRewriteRule>>,
     ) -> Self {
-        Self { name, phase, rules }
+        Self {
+            name,
+            phase,
+            rules,
+            prune_before_filters: false,
+        }
+    }
+
+    pub(crate) fn after_window_pruning(mut self) -> Self {
+        self.prune_before_filters = true;
+        self
     }
 
     #[cfg(test)]
@@ -124,6 +135,13 @@ impl RewritePipeline {
             ctx.check_deadline(stage.name)?;
             ctx.trace_mut().phase_started_with_stage(phase, stage.name);
 
+            if stage.prune_before_filters {
+                current = super::rules::column_pruning::prune_before_filters(
+                    current,
+                    ctx,
+                    super::required_columns::PruningPass::BeforePushdown,
+                )?;
+            }
             for iteration in 1..=ctx.policy().max_iterations {
                 work.step()
                     .map_err(crate::compiler::SqlCompileError::from)?;

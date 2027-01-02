@@ -112,13 +112,14 @@ fn project_with_windows(
     if has_window {
         let mut output_columns = plan_output_columns(&input)?;
         let input_width = output_columns.len();
-        let (mut window_exprs, rewritten_items) =
+        let (mut window_exprs, mut rewritten_items) =
             extract_window_calls(&project_items, &mut output_columns, factory);
         let input = project_window_keys(
             input,
             &mut window_exprs,
             &mut output_columns,
             input_width,
+            &mut rewritten_items,
             factory,
             control,
         )?;
@@ -289,6 +290,7 @@ fn project_window_keys(
     windows: &mut [(WindowExpr, WindowKeySources)],
     output: &mut Vec<OutputColumn>,
     input_width: usize,
+    selected: &mut [ProjectItem],
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -342,10 +344,14 @@ fn project_window_keys(
         });
         Ok(())
     };
+    let mut partitions = std::collections::HashSet::new();
     for (window, sources) in windows {
         for (i, key) in window.partition_by.iter_mut().enumerate() {
             if !matches!(key.kind, ExprKind::ColumnRef { .. }) {
                 project_key(key, sources.partition.as_ref().map(|s| (s, i)))?;
+                if let ExprKind::ColumnRef { column_id, .. } = key.kind {
+                    partitions.insert(column_id);
+                }
             }
         }
         for (i, item) in window.order_by.iter_mut().enumerate() {
@@ -384,6 +390,26 @@ fn project_window_keys(
     if computed.is_empty() {
         return Ok(input);
     }
+    // A projected partition value already exists on every surviving
+    // row. Reuse it in SELECT even if the original expression may fail.
+    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+        functions: None,
+        control,
+    };
+    let mut keys = Vec::new();
+    for item in &computed {
+        if partitions.contains(&item.output_column_id) {
+            let effect = effects.typed(&item.expr)?;
+            if effect.is_deterministic() && !effect.has_internal_assertion {
+                keys.push(item);
+            }
+        }
+    }
+    if !keys.is_empty() {
+        for item in selected {
+            item.expr = bind_partition_keys(&item.expr, &keys, control)?;
+        }
+    }
     let mut items = output[..input_width]
         .iter()
         .map(|column| ProjectItem {
@@ -417,6 +443,29 @@ fn project_window_keys(
         vec![input],
         None,
     ))
+}
+
+#[recursive::recursive]
+fn bind_partition_keys(
+    expr: &TypedExpr,
+    keys: &[&ProjectItem],
+    control: &dyn PureCompileControl,
+) -> Result<TypedExpr, SqlCompileError> {
+    for item in keys {
+        if typed_expr_semantically_eq(expr, &item.expr, control)? {
+            return Ok(TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: item.output_column_id,
+                    qualifier: None,
+                    column: item.output_name.clone(),
+                },
+                value_type: expr.value_type.clone(),
+            });
+        }
+    }
+    super::aggregate::rewrite_expr_children_with(expr, |child| {
+        bind_partition_keys(child, keys, control)
+    })
 }
 
 /// Preserve the independently selected coercion of each key use.

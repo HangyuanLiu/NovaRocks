@@ -74,6 +74,60 @@ pub(crate) fn all_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     ]
 }
 
+/// Remove unused windows before they obstruct a partition filter. Mark
+/// resolution also needs to discard unused aggregates before inspecting masks.
+/// No demand annotation from this pass may survive into normal pruning.
+pub(in crate::optimizer::rewrite) fn prune_before_filters(
+    mut plan: crate::optimizer::opt_expr::OptExpr,
+    ctx: &mut RewriteContext,
+    pass: crate::optimizer::rewrite::required_columns::PruningPass,
+) -> Result<crate::optimizer::opt_expr::OptExpr, crate::compiler::SqlCompileError> {
+    use crate::optimizer::opt_expr::OptExpr;
+    use crate::optimizer::rewrite::{
+        required_columns::{PruningPass, tag_with_rules},
+        tree::rewrite_with_rule,
+    };
+    #[recursive::recursive]
+    fn clear(plan: &mut OptExpr) {
+        plan.required_output_columns = None;
+        for child in &mut plan.children {
+            clear(child);
+        }
+    }
+    #[recursive::recursive]
+    fn has_window(plan: &OptExpr) -> bool {
+        matches!(
+            plan.op,
+            crate::optimizer::operator::Operator::LogicalWindow(_)
+        ) || plan.children.iter().any(has_window)
+    }
+    if !ctx.is_rule_enabled("TagRequiredColumns")
+        || (pass == PruningPass::BeforePushdown
+            && (!ctx.is_rule_enabled("PruneWindowColumns") || !has_window(&plan)))
+    {
+        return Ok(plan);
+    }
+    plan = tag_with_rules(plan, ctx, pass);
+    let rules: [&dyn LogicalRewriteRule; 7] = [
+        &prune_project::PruneProjectColumns,
+        &prune_aggregate::PruneAggregateColumns,
+        &prune_window::PruneWindowColumns,
+        &prune_union::PruneUnionColumns,
+        &prune_cte_anchor::PruneCTEAnchorColumns,
+        &prune_cte_consume::PruneCTEConsumeColumns,
+        &prune_cte_produce::PruneCTEProduceColumns,
+    ];
+    for rule in rules {
+        if ctx.is_rule_enabled(rule.name())
+            && (rule.name() != "PruneAggregateColumns" || pass == PruningPass::MarkConsumers)
+        {
+            plan = rewrite_with_rule(plan, rule, ctx)?.0;
+        }
+    }
+    clear(&mut plan);
+    Ok(plan)
+}
+
 /// When pruning would leave a Project with zero items, mint a placeholder
 /// constant column so the operator still has a valid output. Mirrors
 /// StarRocks' `Utils.findSmallestColumnRef` / `ConstantOperator.createTinyInt`

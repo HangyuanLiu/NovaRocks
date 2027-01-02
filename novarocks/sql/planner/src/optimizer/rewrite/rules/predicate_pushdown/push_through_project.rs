@@ -92,26 +92,20 @@ impl LogicalRewriteRule for PushDownPredicateProject {
 
         let arena_rc = ctx.scalar_arena();
         let mut arena = arena_rc.borrow_mut();
-        // Keep the complete predicate and its last projection for ranking
-        // selection. Splitting a bound away from a volatile or throwing
-        // residual would make it look safe to suppress rows in the counter.
-        let mut input = &project_input;
-        while matches!(input.op, Operator::LogicalProject(_)) && input.children.len() == 1 {
-            input = &input.children[0];
-        }
-        if matches!(input.op, Operator::LogicalWindow(_))
-            && (matches!(project_input.op, Operator::LogicalWindow(_))
-                || !arena
-                    .effects(filter.predicate)
-                    .expression
-                    .permits_earlier_evaluation()
-                || proj
-                    .items
-                    .iter()
-                    .any(|item| scalar_expr::column_id(&arena, item.expr).is_none()))
-        {
-            return Ok(RewriteResult::Unchanged);
-        }
+        // A rank bound cannot bypass a projection that must still see
+        // all rows. Independent partition predicates can cross it.
+        let protected_window = match &project_input.op {
+            Operator::LogicalWindow(window)
+                if !super::super::ranking_window_predicate_pushdown::permits_rank_limit(
+                    &proj,
+                    &arena,
+                    window.unordered_row_number(&arena),
+                ) =>
+            {
+                Some(window)
+            }
+            _ => None,
+        };
         let bindings = project_bindings(&arena, &proj.items, &project_input);
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(&arena, filter.predicate, &mut conjuncts);
@@ -122,6 +116,14 @@ impl LogicalRewriteRule for PushDownPredicateProject {
             if super::can_pass(arena.effects(conjunct))
                 && let Some(rewritten) = inline_predicate(&mut arena, conjunct, &bindings, ctx)?
                 && super::can_pass(arena.effects(rewritten))
+                && protected_window.is_none_or(|window| {
+                    scalar_expr::all_column_refs_match(&arena, rewritten, |id, _| {
+                        !window
+                            .window_exprs
+                            .iter()
+                            .any(|call| call.output_column_id == id)
+                    })
+                })
             {
                 pushable.push(rewritten);
             } else {

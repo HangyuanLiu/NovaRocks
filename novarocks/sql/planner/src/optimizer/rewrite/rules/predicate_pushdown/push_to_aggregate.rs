@@ -15,24 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! PushDownPredicateAggregate — `Filter(Aggregate)` rewrite.
-//!
-//! Pushes conjuncts whose refs are entirely GROUP BY key columns below
-//! the aggregate. Predicates referencing aggregate outputs (computed
-//! expressions) remain above. Constant predicates stay above too —
-//! legacy does not push them because aggregate pushability requires at
-//! least one GROUP-BY-key reference (`!refs.is_empty()` guard, deliberate
-//! asymmetry vs. Project/Scan).
-//!
-//! Mirrors legacy `push_predicates_through_aggregate`. Does not recurse.
-//!
-//! Migrated to `OptExpr` / `LogicalRewriteRule`.
+//! Filter whole nonempty groups by their original grouping expressions.
+//! For grouping sets the predicate must also survive every Repeat copy.
 
-use crate::compiler::SqlCompileError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::column_id::ColumnId;
-use crate::optimizer::operator::{AggStage, FilterOp, LogicalAggregateOp, Operator};
+use crate::compiler::SqlCompileError;
+use crate::optimizer::operator::{AggStage, LogicalAggregateOp, Operator, RepeatOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::rewrite::context::RewriteContext;
@@ -42,8 +33,10 @@ use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::rewrite::rules::utils::{
     collect_output_ids_opt, wrap_remaining_filter_opt_scalar,
 };
-use crate::optimizer::scalar::{ScalarArena, ScalarNode};
+use crate::optimizer::scalar::{ScalarArena, ScalarId};
 use crate::optimizer::scalar_expr;
+
+use super::push_through_project::{inline_predicate, project_bindings};
 
 pub(crate) struct PushDownPredicateAggregate;
 
@@ -61,85 +54,41 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
             kind: OpKind::Filter,
             children: vec![Pattern::Op {
                 kind: OpKind::Aggregate,
-                children: vec![Pattern::MultiLeaf],
+                children: vec![Pattern::Leaf],
             }],
         }
     }
 
     fn matches(&self, expr: &OptExpr, _ctx: &RewriteContext) -> bool {
-        if expr.children.is_empty() {
-            return false;
-        }
-        let input = expr.unary_input();
-        if input.children.is_empty() {
-            return false;
-        }
-        !aggregate_child_is_repeat(input.unary_input())
+        matches!(&expr.unary_input().op, Operator::LogicalAggregate(agg)
+            if agg.stage == AggStage::Single && !agg.group_by.is_empty() && agg.output_layout.empty_groups.is_empty())
     }
 
     fn apply(
         &self,
-        expr: OptExpr,
+        mut expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        let OptExpr {
-            op,
-            mut children,
-            required_output_columns: _,
-        } = expr;
-        let Operator::LogicalFilter(filter_op) = op else {
+        if !self.matches(&expr, ctx) {
+            return Ok(RewriteResult::Unchanged);
+        }
+        let Operator::LogicalFilter(filter) = expr.op else {
             return Ok(RewriteResult::Unchanged);
         };
-        if children.len() != 1 {
-            return Ok(RewriteResult::Unchanged);
-        }
-        let aggregate_expr = children.remove(0);
-        let OptExpr {
-            op: agg_op,
-            children: agg_children_owned,
-            required_output_columns: aggregate_required_output_columns,
-        } = aggregate_expr;
-        let mut agg_children = agg_children_owned;
-        let Operator::LogicalAggregate(agg) = agg_op else {
-            return Ok(RewriteResult::Unchanged);
+        let mut aggregate = expr.children.remove(0);
+        let Operator::LogicalAggregate(agg) = &aggregate.op else {
+            unreachable!()
         };
-        if agg_children.len() != 1 || agg.stage != AggStage::Single {
-            return Ok(RewriteResult::Unchanged);
-        }
-        let aggregate_input = agg_children.remove(0);
-
-        // ROLLUP/CUBE/GROUPING SETS guard: a Repeat below the aggregate
-        // synthesizes subtotal rows where GROUP BY key columns are NULL in the
-        // aggregate's *output*. A predicate that holds on the output does NOT
-        // hold on the aggregate's input, so pushing it below would drop subtotal
-        // rows (wrong results).
-        if aggregate_child_is_repeat(&aggregate_input) {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        let arena_rc = ctx.scalar_arena();
-        let mut arena = arena_rc.borrow_mut();
-        // A JSON grouping result publishes one actual input tuple. A
-        // predicate over that tuple must be evaluated after it is selected.
-        if agg
-            .group_by
-            .iter()
-            .any(|&key| arena.value_type(key).value_type().contains_json_leaf())
-        {
-            return Ok(RewriteResult::Unchanged);
-        }
-        if agg.group_by.iter().any(|&key| {
-            let effects = arena.effects(key);
-            !effects.is_deterministic() || effects.has_internal_assertion
-        }) {
-            return Ok(RewriteResult::Unchanged);
-        }
+        let arena = ctx.scalar_arena();
+        let mut arena = arena.borrow_mut();
+        let control = ctx.control_view();
+        let effects = ScalarEffectQuery {
+            functions: None,
+            control: &control,
+        };
         for call in &agg.aggregates {
             if let Some(filter) = call.source.filter()
-                && !crate::analysis::expr_identity::expression_can_share_evaluation(
-                    filter,
-                    &ctx.control_view(),
-                )?
+                && effects.typed(filter)?.has_internal_assertion
             {
                 return Ok(RewriteResult::Unchanged);
             }
@@ -148,78 +97,84 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
                 .arguments()
                 .iter()
                 .chain(call.source.order_by().iter().map(|key| &key.expr))
-                .any(|&id| {
-                    let effects = arena.effects(id);
-                    !effects.is_deterministic() || effects.has_internal_assertion
-                })
+                .any(|&id| arena.effects(id).has_internal_assertion)
             {
                 return Ok(RewriteResult::Unchanged);
             }
         }
 
-        let group_keys = stable_group_keys(&arena, &agg, &aggregate_input);
+        let mut input = aggregate.unary_input();
+        let mut mappings = vec![group_bindings(&arena, agg, input)];
+        let repeat = grouping_sets(input);
+        // A raw aggregate may materialize its keys between Aggregate and
+        // Repeat. Follow these projections without removing any of them.
+        let mut depth = 0;
+        if let Some((_, above)) = repeat {
+            for _ in 0..above {
+                if let Operator::LogicalProject(project) = &input.op {
+                    mappings.push(project_bindings(
+                        &arena,
+                        &project.items,
+                        input.unary_input(),
+                    ));
+                }
+                input = input.unary_input();
+            }
+            depth = above + 1;
+        }
+        let common = repeat.map(|(sets, _)| common_group_columns(sets));
 
-        let mut conjuncts = Vec::new();
-        scalar_expr::split_conjuncts(&arena, filter_op.predicate, &mut conjuncts);
-        let mut pushable = Vec::new();
+        let mut pushed = Vec::new();
         let mut remaining = Vec::new();
-
-        for conjunct in conjuncts {
-            let effects = arena.effects(conjunct);
-            let mut uses_group_key = false;
-            let matches_input = scalar_expr::all_column_refs_match(&arena, conjunct, |id, ty| {
-                uses_group_key = true;
-                group_keys.get(&id).is_some_and(|&key_type| key_type == ty)
-            });
-            // A constant term does not prove which original groups survive.
-            if super::can_pass(effects)
-                && matches_input
-                && uses_group_key
-                && super::key_allows(&arena, conjunct)
+        'terms: for term in scalar_expr::conjuncts(&arena, filter.predicate) {
+            if !super::can_pass(arena.effects(term)) || !super::key_allows(&arena, term) {
+                remaining.push(term);
+                continue;
+            }
+            let mut rewritten = term;
+            for mapping in &mappings {
+                let Some(input) = inline_predicate(&mut arena, rewritten, mapping, ctx)? else {
+                    remaining.push(term);
+                    continue 'terms;
+                };
+                rewritten = input;
+            }
+            if super::can_pass(arena.effects(rewritten))
+                && common.as_ref().is_none_or(|keys| {
+                    scalar_expr::all_column_refs_match(&arena, rewritten, |id, _| {
+                        keys.contains(&id)
+                    })
+                })
             {
-                pushable.push(conjunct);
+                pushed.push(rewritten);
             } else {
-                remaining.push(conjunct);
+                remaining.push(term);
             }
         }
-
-        if pushable.is_empty() {
+        if pushed.is_empty() {
             return Ok(RewriteResult::Unchanged);
         }
-
-        let Some(pushed_id) =
-            scalar_expr::combine_conjuncts(&mut arena, pushable, &ctx.control_view())?
-        else {
-            return Ok(RewriteResult::Unchanged);
-        };
-        let new_child = OptExpr::new(
-            Operator::LogicalFilter(FilterOp {
-                predicate: pushed_id,
-            }),
-            vec![aggregate_input],
-        );
-        let mut new_agg_expr = OptExpr::new(Operator::LogicalAggregate(agg), vec![new_child]);
-        new_agg_expr.required_output_columns = aggregate_required_output_columns;
-
-        let result = wrap_remaining_filter_opt_scalar(
-            new_agg_expr,
-            remaining,
-            &mut arena,
-            &ctx.control_view(),
-        )?;
-        Ok(RewriteResult::Changed(result))
+        let mut parent = &mut aggregate;
+        for _ in 0..depth {
+            parent = &mut parent.children[0];
+        }
+        let child = parent.children.remove(0);
+        parent.children.push(wrap_remaining_filter_opt_scalar(
+            child, pushed, &mut arena, &control,
+        )?);
+        Ok(RewriteResult::Changed(wrap_remaining_filter_opt_scalar(
+            aggregate, remaining, &mut arena, &control,
+        )?))
     }
 }
 
-/// A bare GROUP BY key may be tested on its original input. Require the
-/// actual aggregate output occurrence to preserve its identity and complete
-/// declaration, including its NULL promise.
-pub(super) fn stable_group_keys<'a>(
+/// A grouping expression may have a different symbol from the published key.
+/// The layout preserves this association by position even after pruning.
+pub(super) fn group_bindings(
     arena: &ScalarArena,
-    aggregate: &'a LogicalAggregateOp,
+    aggregate: &LogicalAggregateOp,
     input: &OptExpr,
-) -> HashMap<ColumnId, &'a novarocks_scalar_types::FunctionValueType> {
-    // An empty group has no input row that a predicate could remove.
+) -> HashMap<ColumnId, Option<ScalarId>> {
     if !aggregate.output_layout.empty_groups.is_empty() {
         return HashMap::new();
     }
@@ -228,39 +183,43 @@ pub(super) fn stable_group_keys<'a>(
         .group_by
         .iter()
         .zip(&aggregate.output_layout.group_key_columns)
-        .filter_map(|(&key, output)| match arena.node(key) {
-            ScalarNode::ColumnRef(id)
-                if *id != ColumnId::UNSET
-                    && *id == output.column_id
-                    && arena.value_type(key) == &output.value_type
-                    && input_ids.contains(id)
-                    && !crate::common::group_representative::ambiguous_group_representative(
-                        output.value_type.value_type(),
-                    ) =>
-            {
-                Some((*id, &output.value_type))
-            }
-            _ => None,
+        .filter(|&(&key, _)| {
+            super::can_pass(arena.effects(key))
+                && scalar_expr::all_column_refs_match(arena, key, |id, _| input_ids.contains(&id))
         })
+        .map(|(&key, output)| (output.column_id, Some(key)))
         .collect()
 }
 
-/// True if the aggregate's input is (or passes through to) a Repeat node —
-/// i.e. this is a ROLLUP / CUBE / GROUPING SETS aggregate whose GROUP BY keys
-/// can be NULL in its output, so output-level predicates must not be pushed
-/// below it.
-pub(in crate::optimizer::rewrite::rules) fn aggregate_child_is_repeat(expr: &OptExpr) -> bool {
-    match &expr.op {
-        Operator::LogicalRepeat(_) => true,
-        Operator::LogicalFilter(_) | Operator::LogicalProject(_) => {
-            if expr.children.is_empty() {
-                false
-            } else {
-                aggregate_child_is_repeat(expr.unary_input())
-            }
-        }
-        _ => false,
+/// Only these materialized keys retain the same value on every copy.
+/// GROUPING() results and columns padded with NULL cannot be used here.
+pub(super) fn common_group_columns(repeat: &RepeatOp) -> HashSet<ColumnId> {
+    let mut sets = repeat.repeat_column_ref_ids.iter();
+    let mut common: HashSet<_> = sets.next().into_iter().flatten().copied().collect();
+    for set in sets {
+        common.retain(|id| set.contains(id));
     }
+    common
+}
+
+/// A raw-input projection or a filter may separate Repeat from Aggregate.
+fn grouping_sets(mut input: &OptExpr) -> Option<(&RepeatOp, usize)> {
+    let mut depth = 0;
+    while matches!(
+        input.op,
+        Operator::LogicalFilter(_) | Operator::LogicalProject(_)
+    ) {
+        input = input.children.first()?;
+        depth += 1;
+    }
+    match &input.op {
+        Operator::LogicalRepeat(repeat) => Some((repeat, depth)),
+        _ => None,
+    }
+}
+
+pub(in crate::optimizer::rewrite::rules) fn aggregate_child_is_repeat(expr: &OptExpr) -> bool {
+    grouping_sets(expr).is_some()
 }
 
 #[cfg(test)]

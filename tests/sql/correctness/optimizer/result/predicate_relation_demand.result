@@ -57,11 +57,6 @@ k	total
 k
 3
 
--- query 39
--- types	bigint	bigint
-k	total
-1	10
-
 -- query 40
 -- types	integer
 id

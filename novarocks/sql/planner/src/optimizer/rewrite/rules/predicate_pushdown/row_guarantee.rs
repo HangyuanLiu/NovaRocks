@@ -35,7 +35,7 @@ use novarocks_scalar_types::{OperatorFunction, PureCompileControl};
 use super::deriver::{column_id_of, extract_column_literal_constraint};
 use super::predicate_group::same_elidable_predicate;
 use super::push_through_project::{project_bindings, remap_scalar};
-use super::push_to_aggregate::{aggregate_child_is_repeat, stable_group_keys};
+use super::push_to_aggregate::{aggregate_child_is_repeat, group_bindings};
 
 /// Whether every row produced by `subtree` already satisfies `predicate`.
 ///
@@ -120,7 +120,11 @@ pub(crate) fn guaranteed_column_equalities(
             let input = subtree.unary_input();
             classes = guaranteed_column_equalities(arena, input);
             classes.retain_subset_of(&ColumnIdSet::from_columns(
-                stable_group_keys(arena, aggregate, input).into_keys(),
+                group_bindings(arena, aggregate, input)
+                    .into_iter()
+                    .filter_map(|(output, key)| {
+                        (scalar_expr::column_id(arena, key?) == Some(output)).then_some(output)
+                    }),
             ));
         }
         Operator::LogicalJoin(join) => {
@@ -196,13 +200,15 @@ fn subtree_filters_by(
                 && !aggregate_child_is_repeat(subtree.unary_input()) =>
         {
             let input = subtree.unary_input();
-            let keys = stable_group_keys(arena, aggregate, input);
-            // A term without columns does not decide whether a global
-            // aggregate emits its row.
-            let on_keys = scalar_expr::collect_column_ids_strict(arena, term).is_some_and(|ids| {
-                !ids.is_empty() && ids.iter().all(|column| keys.contains_key(column))
-            });
-            Ok(on_keys && subtree_filters_by(arena, input, term, control)?)
+            let keys = group_bindings(arena, aggregate, input);
+            if keys.is_empty() || !super::key_allows(arena, term) {
+                return Ok(false);
+            }
+            let Some(mapped) = remap_scalar(arena, term, &keys, control)? else {
+                return Ok(false);
+            };
+            Ok(arena.effects(mapped).can_share()
+                && subtree_filters_by(arena, input, mapped, control)?)
         }
         Operator::LogicalJoin(join) => {
             if matches!(join.join_type, JoinKind::Inner | JoinKind::Cross)

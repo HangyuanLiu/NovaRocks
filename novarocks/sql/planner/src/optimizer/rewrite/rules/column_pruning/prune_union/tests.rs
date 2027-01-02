@@ -133,7 +133,13 @@ fn prune_union_filters_child_output_columns_by_position() {
                 ],
             ],
         }),
-        vec![dummy_input(), dummy_input()],
+        vec![
+            values_input(vec![
+                make_output_column(left_a, "left_a"),
+                make_output_column(left_c, "left_c"),
+            ]),
+            dummy_input(),
+        ],
     );
     expr.required_output_columns = Some(needed);
 

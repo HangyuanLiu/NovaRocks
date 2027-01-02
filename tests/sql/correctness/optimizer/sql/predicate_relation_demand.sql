@@ -212,13 +212,14 @@ SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id = 1 AND CAST(txt AS BIGINT) > 0 AND 12 / d > 3 AND enabled;
 
 -- query 38
--- An unmapped guard prevents early evaluation of the CAST.
+-- Inline the computed key and evaluate its guard before the CAST.
 SELECT k FROM (
     SELECT id + 0 AS k, txt FROM ${case_db}.predicate_demand_rows
 ) t WHERE k = 3 AND CAST(txt AS BIGINT) > 0;
 
 -- query 39
--- @non_trino=SQL does not fix the order in which predicates are evaluated.
+-- The grouping key can be tested before the aggregate result exists.
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT k, SUM(safe_v) AS total FROM ${case_db}.predicate_demand_groups
 GROUP BY k HAVING SUM(safe_v) = 10 AND 10 / (2 - k) > 0;
 

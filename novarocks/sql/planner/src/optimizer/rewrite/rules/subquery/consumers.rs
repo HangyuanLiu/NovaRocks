@@ -27,7 +27,9 @@ use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::{Operator, ScalarProjectItem};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::{
-    context::RewriteContext, required_columns::tag_required_columns, tree::rewrite_with_rule,
+    context::RewriteContext,
+    required_columns::{PruningPass, tag_with_rules},
+    tree::rewrite_with_rule,
 };
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode, intern_scalar_operator};
 use crate::optimizer::scalar_expr;
@@ -51,21 +53,11 @@ pub(crate) fn resolve_consumers(
     // A discarded, unmasked aggregate cannot veto a filter on every
     // remaining aggregate. Compute demand before optional pruning.
     let arena = ctx.scalar_arena();
-    plan = tag_required_columns(plan, &arena.borrow(), None);
-    plan = rewrite_with_rule(
-        plan,
-        &column_pruning::prune_project::PruneProjectColumns,
-        ctx,
-    )?
-    .0;
-    plan = rewrite_with_rule(
-        plan,
-        &column_pruning::prune_aggregate::PruneAggregateColumns,
-        ctx,
-    )?
-    .0;
+    plan = column_pruning::prune_before_filters(plan, ctx, PruningPass::MarkConsumers)?;
     plan = masks(plan, &mut arena.borrow_mut(), ctx)?;
-    plan = rewrite_with_rule(plan, &fold_constant::FoldConstant, ctx)?.0;
+    if ctx.is_rule_enabled("FoldConstant") {
+        plan = rewrite_with_rule(plan, &fold_constant::FoldConstant, ctx)?.0;
+    }
     // Every iteration consumes a mark or moves a filter down the tree.
     loop {
         let (next, moved) = rewrite_with_rule(
@@ -82,7 +74,7 @@ pub(crate) fn resolve_consumers(
         // conjunctive filter. Move only safe terms across these joins.
         let (next, crossed) = rewrite_with_rule(next, &ThroughMark, ctx)?;
         let mut changed = false;
-        let next = tag_required_columns(next, &arena.borrow(), None);
+        let next = tag_with_rules(next, ctx, PruningPass::MarkConsumers);
         plan = consume(next, &mut arena.borrow_mut(), ctx, &mut changed)?;
         if !changed && !moved && !grouped && !crossed {
             break;

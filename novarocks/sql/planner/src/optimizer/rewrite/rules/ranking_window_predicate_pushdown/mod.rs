@@ -17,7 +17,7 @@
 
 mod rule;
 
-pub(crate) use rule::RankingWindowPredicatePushdownRule;
+pub(crate) use rule::{RankingWindowPredicatePushdownRule, permits_rank_limit};
 
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 

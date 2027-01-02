@@ -52,6 +52,18 @@ real_backends = 3
 [case_conditions.filter_join_scan_counts]
 real_backends = 3
 
+[case_conditions.filter_on_equal_keys]
+real_backends = 3
+
+[case_conditions.filter_pushdown_bad_values]
+real_backends = 3
+
+[case_conditions.filter_through_joins]
+real_backends = 3
+
+[case_conditions.filter_through_relations]
+real_backends = 3
+
 [case_conditions.join_distribution_policy_dist]
 real_backends = 3
 query_timeout_secs = 300
@@ -187,6 +199,18 @@ primary = "optimizer.distribution"
 primary = "optimizer.distribution"
 
 [case_functions.filter_join_scan_counts]
+primary = "optimizer.predicate"
+
+[case_functions.filter_on_equal_keys]
+primary = "optimizer.predicate"
+
+[case_functions.filter_pushdown_bad_values]
+primary = "optimizer.predicate"
+
+[case_functions.filter_through_joins]
+primary = "optimizer.predicate"
+
+[case_functions.filter_through_relations]
 primary = "optimizer.predicate"
 
 [case_functions.g3_broadcast_join_output_inherits_left_hash]

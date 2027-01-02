@@ -1,0 +1,39 @@
+-- query 16
+-- types	integer
+id
+3
+
+-- query 17
+-- types	integer
+id
+3
+
+-- query 18
+-- types	integer
+id
+3
+
+-- query 19
+-- types	integer
+id
+3
+
+-- query 20
+-- types	integer	integer
+id	x
+3	7
+
+-- query 21
+-- types	integer	integer
+id	x
+3	7
+
+-- query 22
+-- types	integer	bigint
+id	x
+3	42
+
+-- query 23
+-- types	integer	bigint
+id	x
+3	42

@@ -69,7 +69,8 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             "PredicatePushdownPreJoin",
             RewritePhase::StructuralRewrite,
             rules::predicate_pushdown_rules(),
-        ),
+        )
+        .after_window_pruning(),
         // The second pushdown places the conditions of the new join order.
         RewriteStage::new(
             "EliminateCrossJoins",

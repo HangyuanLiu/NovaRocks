@@ -22,7 +22,8 @@ use crate::analysis::TypedExpr;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, OutputColumn};
 use crate::column_id::ColumnId;
 use crate::optimizer::operator::{
-    AggregateOutputLayout, LogicalAggregateOp, RepeatOp, ScalarAggregateSpec, ScanOp,
+    AggregateOutputLayout, FilterOp, LogicalAggregateOp, ProjectOp, RepeatOp, ScalarAggregateSpec,
+    ScalarProjectItem, ScanOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
@@ -123,10 +124,13 @@ fn make_scan(_arena: &mut ScalarArena) -> OptExpr {
 fn make_repeat(input: OptExpr) -> OptExpr {
     OptExpr::new(
         Operator::LogicalRepeat(RepeatOp {
-            repeat_column_ref_list: vec![],
-            repeat_column_ref_ids: vec![],
-            all_rollup_columns: vec![],
-            all_rollup_column_ids: vec![],
+            repeat_column_ref_list: vec![vec!["a".into(), "b".into()], vec!["a".into()]],
+            repeat_column_ref_ids: vec![
+                vec![test_col_id("a"), test_col_id("b")],
+                vec![test_col_id("a")],
+            ],
+            all_rollup_columns: vec!["a".into(), "b".into()],
+            all_rollup_column_ids: vec![test_col_id("a"), test_col_id("b")],
             grouping_key_aliases: vec![],
             grouping_fn_args: vec![],
             grouping_fn_arg_ids: vec![],
@@ -351,74 +355,93 @@ fn does_not_push_aggregate_output_predicate() {
     );
 }
 
-// Test 3: WHERE 1 = 1 (constant predicate — no column refs)
-// The `!refs.is_empty()` guard keeps this above. Must return Unchanged.
 #[test]
-fn does_not_push_constant_predicate() {
+fn constants_cross_grouped_but_not_global_or_empty_groups() {
     let mut arena = ScalarArena::new();
     let scan = make_scan(&mut arena);
-    let agg = make_agg(&mut arena, scan);
-    let filter_pred = intern_typed(
+    let grouped = make_agg(&mut arena, scan);
+    let mut global = grouped.clone();
+    let Operator::LogicalAggregate(agg) = &mut global.op else {
+        unreachable!()
+    };
+    agg.group_by.clear();
+    agg.output_layout.group_key_columns.clear();
+    agg.output_columns.remove(0);
+    let mut empty = grouped.clone();
+    let Operator::LogicalAggregate(agg) = &mut empty.op else {
+        unreachable!()
+    };
+    agg.output_layout.empty_groups = vec![vec![None]];
+    let predicate = scalar_expr::bool_literal(
         &mut arena,
-        &eq_expr(int_lit_expr(1), int_lit_expr(1)),
-        crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+        false,
+        crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
-    let filter = OptExpr::new(
-        Operator::LogicalFilter(FilterOp {
-            predicate: filter_pred,
-        }),
-        vec![agg],
-    );
-
-    let rule = PushDownPredicateAggregate;
     let mut ctx = make_ctx(arena);
-    assert!(
-        bind_tree(
-            &rule.pattern(),
-            &filter,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-        .is_some()
-    );
-    assert!(rule.matches(&filter, &ctx));
-    let result = rule.apply(filter, &mut ctx).unwrap();
-    assert!(
-        matches!(result, RewriteResult::Unchanged),
-        "constant predicate must not be pushed through an aggregate"
-    );
+    for (input, expected) in [(grouped, true), (global, false), (empty, false)] {
+        let plan = OptExpr::new(Operator::LogicalFilter(FilterOp { predicate }), vec![input]);
+        let result = PushDownPredicateAggregate.apply(plan, &mut ctx).unwrap();
+        assert_eq!(matches!(result, RewriteResult::Changed(_)), expected);
+    }
 }
 
 #[test]
-fn pattern_matches_filter_aggregate_but_matches_rejects_repeat_child() {
+fn only_the_common_group_key_crosses_the_projection_and_repeat() {
     let mut arena = ScalarArena::new();
     let scan = make_scan(&mut arena);
     let repeat = make_repeat(scan);
-    let agg = make_agg(&mut arena, repeat);
-    let filter_pred = intern_typed(
-        &mut arena,
-        &eq_expr(col_typed_expr("a"), int_lit_expr(1)),
-        crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
-    )
-    .unwrap();
-    let filter = OptExpr::new(
-        Operator::LogicalFilter(FilterOp {
-            predicate: filter_pred,
+    let control = crate::optimizer::test_optimizer_control();
+    let project = OptExpr::new(
+        Operator::LogicalProject(ProjectOp {
+            items: [("a", "projected_a"), ("b", "b")]
+                .map(|(source, output)| ScalarProjectItem {
+                    expr: intern_typed(&mut arena, &col_typed_expr(source), control).unwrap(),
+                    output_name: output.into(),
+                    output_column_id: test_col_id(output),
+                    expr_display: None,
+                })
+                .to_vec(),
+            output_qualifier: None,
         }),
-        vec![agg],
+        vec![repeat],
     );
-
-    let rule = PushDownPredicateAggregate;
-    let ctx = make_ctx(arena);
-    assert!(
-        bind_tree(
-            &rule.pattern(),
-            &filter,
-            crate::optimizer::test_optimizer_control()
+    let keys = vec![output_col("projected_a"), output_col("b")];
+    let group = OptExpr::new(
+        Operator::LogicalAggregate(LogicalAggregateOp::single(
+            ["projected_a", "b"]
+                .map(|name| intern_typed(&mut arena, &col_typed_expr(name), control).unwrap())
+                .to_vec(),
+            vec![],
+            AggregateOutputLayout::new(keys.clone(), vec![]),
+            keys,
+        )),
+        vec![project],
+    );
+    let [a, b, expected] = ["projected_a", "b", "a"].map(|name| {
+        intern_typed(
+            &mut arena,
+            &eq_expr(col_typed_expr(name), int_lit_expr(1)),
+            control,
         )
         .unwrap()
-        .is_some()
-    );
-    assert!(!rule.matches(&filter, &ctx));
+    });
+    let predicate = scalar_expr::combine_conjuncts(&mut arena, vec![a, b], control)
+        .unwrap()
+        .unwrap();
+    let filter = OptExpr::new(Operator::LogicalFilter(FilterOp { predicate }), vec![group]);
+    let RewriteResult::Changed(out) = PushDownPredicateAggregate
+        .apply(filter, &mut make_ctx(arena))
+        .unwrap()
+    else {
+        panic!("expected a pushed common key")
+    };
+    assert!(matches!(&out.op,Operator::LogicalFilter(f) if f.predicate==b));
+    let group = out.unary_input();
+    assert!(matches!(group.op, Operator::LogicalAggregate(_)));
+    let project = group.unary_input();
+    assert!(matches!(project.op, Operator::LogicalProject(_)));
+    let repeat = project.unary_input();
+    assert!(matches!(repeat.op, Operator::LogicalRepeat(_)));
+    assert!(matches!(&repeat.unary_input().op,Operator::LogicalFilter(f) if f.predicate==expected));
 }
