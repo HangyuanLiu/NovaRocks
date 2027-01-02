@@ -200,11 +200,13 @@ fn discrete_range_limits_and_ndv_balancing_use_only_known_metrics() {
     assert_eq!((range.ndv, range.nulls), (Some(8.), Some(0.75)));
     let balanced = normalize(&ty, Some(8.), input);
     assert_eq!((balanced.ndv, balanced.nulls), (Some(5.), Some(0.375)));
-    input.nulls = Some(1.);
+    // An earlier all-NULL sketch remains the displayed count after an append.
+    input.ndv = Some(0.);
     let all_null = normalize(&ty, Some(8.), input);
     assert_eq!((all_null.ndv, all_null.nulls), (Some(0.), Some(1.)));
     assert_eq!(all_null.bounds.pair(), None);
     input.ndv = None;
+    input.nulls = Some(1.);
     assert_eq!(normalize(&ty, Some(8.), input).ndv, None);
 }
 

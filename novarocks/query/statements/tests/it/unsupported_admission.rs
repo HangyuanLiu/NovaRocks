@@ -237,20 +237,26 @@ fn show_admission_preserves_the_supported_grammar_witnesses() {
             || fields[6] != "supported"
             || !matches!(
                 fields[2],
-                "64" | "65" | "66" | "67" | "72" | "73" | "74" | "75"
+                "64" | "65" | "66" | "67" | "68" | "69" | "72" | "73" | "74" | "75"
             )
         {
             continue;
         }
         let sql = fields[5];
         let statement = parse_statement(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
-        assert!(
-            matches!(
-                admit_trino_statement(sql, statement),
-                Ok(TrinoStatementAction::Query(TrinoQueryAction::Show(_)))
+        let action = admit_trino_statement(sql, statement)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        let expected = match fields[2] {
+            "68" | "69" => matches!(
+                action,
+                TrinoStatementAction::Query(TrinoQueryAction::ShowStats(_))
             ),
-            "{sql}"
-        );
+            _ => matches!(
+                action,
+                TrinoStatementAction::Query(TrinoQueryAction::Show(_))
+            ),
+        };
+        assert!(expected, "{sql}");
     }
 }
 
@@ -268,7 +274,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 160,
+        exercised, 159,
         "reconcile the statement gate with the grammar ledger"
     );
 }

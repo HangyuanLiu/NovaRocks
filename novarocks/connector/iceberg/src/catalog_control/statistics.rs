@@ -617,7 +617,14 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
                 .collect::<Result<_, ConnectorError>>()?
         };
 
-    let row_count_ceiling = row_count_ceiling(&metrics);
+    // A sketch can report zero for an all-NULL column even after a later
+    // append. SHOW STATS normalizes the original estimate at the query
+    // output. Only ordinary planning applies the costing floor here.
+    let row_count_ceiling = if request.metrics.is_display() {
+        None
+    } else {
+        row_count_ceiling(&metrics)
+    };
     for metric in request.metrics.metrics() {
         if !matches!(metric, StatisticsMetric::ThetaNdv { .. }) {
             continue;
