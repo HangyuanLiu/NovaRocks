@@ -99,9 +99,7 @@ pub(super) fn filtered_output(
             if crate::optimizer::scalar_expr::is_true_literal(arena, id, work.control())? {
                 continue;
             }
-            if matches!(arena.node(id), ScalarNode::Literal(l) if matches!(l.0, LiteralValue::Bool(false) | LiteralValue::Null))
-                || matches!(arena.node(id), ScalarNode::Constant(_))
-            {
+            if crate::optimizer::scalar_expr::literal_cannot_match(arena, id, work.control())? {
                 result.grounded_rows = GroundedRows::Known(0.);
                 return Ok(result);
             }
