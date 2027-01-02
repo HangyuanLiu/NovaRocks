@@ -305,11 +305,7 @@ async fn isolated_role() {
         .await
         .unwrap();
         assert_eq!(
-            open()
-                .read_range(&path, PAGE..SIZE)
-                .await
-                .unwrap()
-                .as_ref(),
+            open().read_range(&path, PAGE..SIZE).await.unwrap().as_ref(),
             &data(2)[PAGE as usize..]
         );
         disk.stop();
