@@ -111,6 +111,7 @@ impl Binding {
                     .map(|v| DiscoveredColumn::copy_text(v, creation))
                     .transpose()?;
                 columns.push(DiscoveredColumn {
+                    extra_info: None,
                     name,
                     data_type,
                     nullable: c.nullable,
@@ -120,6 +121,7 @@ impl Binding {
             }
         }
         Ok(DiscoveredRelation {
+            connector_column_source: None,
             identity: self.identity,
             kind: DiscoveryRelationKind::Table,
             columns,
