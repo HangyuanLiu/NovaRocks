@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Selected ARRAY family through its original tracked rows and output codec.
+//! ARRAY aggregates retain values and order keys under their SQL declarations.
 use super::aggregate_array_core::{
     self as core, ArrayAggConfig, ArrayAggState, BoundValues, DistinctValues,
 };
@@ -28,7 +28,7 @@ use novarocks_functions::kernel_control::{
 };
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::*;
-use novarocks_scalar_types::{CompileCheckpoints, KeyRelation, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{CompileCheckpoints, KeyRelation, ValueLogicalType};
 use novarocks_value_arrays::hash_eq::{KeyPreparationFailure, PreparedKeyOperations};
 use std::sync::Arc;
 #[derive(Debug, Clone, Copy)]
@@ -115,18 +115,12 @@ impl ArrayKernel {
     }
     fn config(&self) -> ArrayAggConfig<'_> {
         ArrayAggConfig {
-            declaration: self
-                .contract
-                .final_type()
-                .value_type()
-                .child_type_at(0)
-                .expect("validated ARRAY result"),
             ordering: &self.ordering,
-            output_type: self.contract.final_type().data_type(),
+            output_type: self.contract.final_type(),
             intermediate_type: self
                 .contract
                 .merge_state()
-                .map(|state| state.intermediate_type.data_type()),
+                .map(|state| &state.intermediate_type),
         }
     }
     fn output<'s, I: ExactSizeIterator<Item = &'s ArrayState>>(
@@ -370,51 +364,6 @@ impl PreparedAggregateKernel for ArrayKernel {
         self.output(states, false, control)
     }
 }
-pub(super) fn supported<E>(
-    ty: &DataType,
-    json_payload: Option<&ValueTypeRef>,
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<bool, E> {
-    observe()?;
-    let child = |index| json_payload.and_then(|value| value.child_type_at(index));
-    Ok(match ty {
-        DataType::Null
-        | DataType::Boolean
-        | DataType::Int8
-        | DataType::Int16
-        | DataType::Int32
-        | DataType::Int64
-        | DataType::Float32
-        | DataType::Float64
-        | DataType::Utf8
-        | DataType::Utf8View
-        | DataType::Date32
-        | DataType::Timestamp(..)
-        | DataType::Decimal128(..) => true,
-        DataType::LargeBinary => {
-            json_payload.and_then(ValueTypeRef::domain) == Some(ValueLogicalType::Json)
-        }
-        DataType::FixedSizeBinary(16) => true,
-        DataType::List(item) => supported(item.data_type(), child(0), observe)?,
-        DataType::Struct(fields) => {
-            let mut all = !fields.is_empty();
-            for (index, field) in fields.iter().enumerate() {
-                all &= supported(field.data_type(), child(index), observe)?;
-            }
-            all
-        }
-        DataType::Map(entries, _) => {
-            if let DataType::Struct(fields) = entries.data_type() {
-                fields.len() == 2
-                    && supported(fields[0].data_type(), child(0), observe)?
-                    && supported(fields[1].data_type(), child(1), observe)?
-            } else {
-                false
-            }
-        }
-        _ => false,
-    })
-}
 pub(super) fn supports_argument<E>(
     operation: Operation,
     grouped_distinct: bool,
@@ -425,15 +374,12 @@ pub(super) fn supports_argument<E>(
     if ordinal != 0 {
         return RetainedOrder::supports(value, step);
     }
-    let json_payload = matches!(operation, Operation::Array).then_some(value.value_type());
-    if !supported(value.data_type(), json_payload, step)? {
-        return Ok(false);
-    }
+    step()?;
     // A distinct value must also be comparable. A scalar JSON document has its
     // own canonical key, while JSON inside a container has none here.
     let distinct = grouped_distinct || matches!(operation, Operation::Distinct);
     Ok(!distinct
-        || is_scalar_json(value)
+        || (matches!(operation, Operation::Array) && is_scalar_json(value))
         || KeyRelation::Identical
             .validate_type_observed(value.value_type(), |_| step())?
             .is_ok())

@@ -16,11 +16,12 @@
 // under the License.
 
 //! Owned scalar staging under the same actual opaque host authority.
+use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{self as scalar, AggScalarValue as V, ScalarWork};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueRetainedCharge;
 use crate::scalar_output_resources::ScalarOutputResources;
-use crate::{AggregateStateAllocator, KernelFailure};
+use crate::{AggregateStateAllocator, FunctionValueType, KernelFailure};
 use arrow_array::ArrayRef;
 use std::sync::Arc;
 
@@ -62,6 +63,8 @@ impl WindowOutputScalars {
         &mut self,
         values: &ArrayRef,
         row: usize,
+        output: &FunctionValueType,
+        allocator: &HostAggregateAllocator,
         resources: ScalarOutputResources,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
@@ -69,7 +72,20 @@ impl WindowOutputScalars {
         work.flush()?;
         let mut reservation = self.charge.reserve_operation(bytes)?;
         work.flush()?;
-        let value = scalar::scalar_from_array(values, row, &mut ScalarWork::new(Some(work)))?;
+        let value = {
+            let mut scalar_work = ScalarWork::new(Some(work));
+            let retained = scalar::tracked_scalar_from_typed_array(
+                values,
+                row,
+                Some(output.value_type()),
+                allocator,
+                &mut scalar_work,
+            )?;
+            retained
+                .as_ref()
+                .map(|value| scalar::tracked_scalar_to_output(value, &mut scalar_work))
+                .transpose()?
+        };
         // All original scalar copies have completed under the real operation
         // lease. Cached retained growth is from their actual owned capacities.
         let heap = ScalarOutputResources::owned_heap_bytes(

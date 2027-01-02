@@ -418,8 +418,8 @@ impl NOwner {
                 validate_contract(&contract, &mut work)?;
                 work.flush().map_err(compile_failure)?;
                 NKernel::Physical(Arc::new(PhysicalKernel {
+                    order: crate::aggregate_n::top_order(&contract, self.keep_smallest),
                     contract,
-                    keep_smallest: self.keep_smallest,
                     local_stages: self.local_stages,
                 }))
             };

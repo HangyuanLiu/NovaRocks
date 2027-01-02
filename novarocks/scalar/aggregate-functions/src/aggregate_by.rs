@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact MAX_BY/MIN_BY over the original tracked scalar and recursive codec.
-use super::aggregate_by_core::{ByDirection, ByEncodeBuffer, ByState};
+//! MAX_BY/MIN_BY over typed retained keys and nullable values.
+use super::aggregate_by_core::{ByArguments, ByDirection, ByState};
+use super::aggregate_value_codec::HostBuffer;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
@@ -29,29 +30,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(super) struct ByKernel {
     pub(super) contract: Arc<AggregateCallContract>,
-    pub(super) direction: ByDirection,
-}
-pub(super) struct HostByBuffer(pub(super) HostVec<u8, HostAggregateAllocator>);
-impl ByEncodeBuffer for HostByBuffer {
-    fn push(&mut self, byte: u8) -> Result<(), KernelFailure> {
-        self.0
-            .try_reserve(1)
-            .map_err(|_| self.0.allocator().take_failure())?;
-        self.0.push(byte);
-        Ok(())
-    }
-    fn append(&mut self, bytes: &[u8], work: &mut ScalarWork<'_, '_>) -> Result<(), KernelFailure> {
-        work.flush()?;
-        self.0
-            .try_reserve(bytes.len())
-            .map_err(|_| self.0.allocator().take_failure())?;
-        work.flush()?;
-        for byte in bytes {
-            work.step()?;
-            self.0.push(*byte);
-        }
-        Ok(())
-    }
+    pub(super) arguments: ByArguments,
 }
 fn observed<T>(
     control: &dyn KernelEvaluationControl,
@@ -95,7 +74,13 @@ impl ByKernel {
                 "max_by/min_by state iterator shortened its extent",
             ));
         }
-        scalar::build_scalar_array(self.output_type(), values, work)
+        let output = self.contract.final_type();
+        scalar::build_typed_scalar_array(
+            output.data_type(),
+            Some(output.value_type()),
+            values,
+            work,
+        )
     }
     /// ONE original row update before the caller's error projection/latch.
     pub(super) fn update_row_scalar<'a>(
@@ -118,20 +103,13 @@ impl ByKernel {
             return Err(internal("max_by/min_by selected address is out of bounds"));
         }
         state.update_candidate(
-            self.direction,
+            &self.arguments,
             values.array(),
             value_row,
             keys.array(),
             key_row,
             work,
         )
-    }
-    fn output_type(&self) -> &DataType {
-        let FunctionResultType::Scalar(output) = &self.contract.call().selected().result_type
-        else {
-            unreachable!("validated scalar")
-        };
-        output.data_type()
     }
 }
 impl PreparedAggregateKernel for ByKernel {
@@ -151,7 +129,7 @@ impl PreparedAggregateKernel for ByKernel {
             .map_err(novarocks_functions::kernel_control::compile_failure)?;
         Ok(Arc::new(Self {
             contract,
-            direction: self.direction,
+            arguments: self.arguments.clone(),
         }))
     }
     type State = ByState<HostAggregateAllocator>;
@@ -274,7 +252,7 @@ impl PreparedAggregateKernel for ByKernel {
                 return Ok(());
             }
             state.merge_bytes(
-                self.direction,
+                &self.arguments,
                 array.value(address),
                 &mut ScalarWork::new(Some(work)),
             )
@@ -306,7 +284,7 @@ impl PreparedAggregateKernel for ByKernel {
                     return Err(KernelFailure::InstanceFailed);
                 }
                 work.step()?;
-                let mut bytes = HostByBuffer(HostVec::new_in(state.allocator.clone()));
+                let mut bytes = HostBuffer(HostVec::new_in(state.allocator.clone()));
                 if state.serialize(&mut bytes, &mut work)? {
                     work.flush()?;
                     builder.append_value(&bytes.0)?;
@@ -336,48 +314,11 @@ impl PreparedAggregateKernel for ByKernel {
         })
     }
 }
-/// The installed aggregate CPU and the original generic window have different
-/// failure boundaries. Only the private window route admits original reader
-/// Data so that its whole-invocation author can retain the complete message.
-#[derive(Clone, Copy)]
-pub(super) enum ByPreparationDomain {
-    InstalledAggregate,
-    OriginalWindow,
-}
-
-/// Preserve the original public type diagnostic without exposing the private
-/// typed binding/storage Debug representation or constructing a type tree.
-struct OriginalByInputProfile<'a>([&'a FunctionValueType; 2]);
-impl std::fmt::Debug for OriginalByInputProfile<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        struct Value<'a>(&'a FunctionValueType);
-        impl std::fmt::Debug for Value<'_> {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.debug_struct("FunctionValueType")
-                    .field("data_type", self.0.data_type())
-                    .field("nullable", &self.0.nullable())
-                    .field("logical_type", &self.0.logical_type())
-                    .finish()
-            }
-        }
-        struct Argument<'a>(&'a FunctionValueType);
-        impl std::fmt::Debug for Argument<'_> {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.debug_tuple("Value").field(&Value(self.0)).finish()
-            }
-        }
-        f.debug_list()
-            .entry(&Argument(self.0[0]))
-            .entry(&Argument(self.0[1]))
-            .finish()
-    }
-}
-
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
-    domain: ByPreparationDomain,
+    direction: ByDirection,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<(), KernelFailure> {
+) -> Result<ByArguments, KernelFailure> {
     let [
         FunctionArgumentType::Value(value),
         FunctionArgumentType::Value(key),
@@ -390,23 +331,6 @@ pub(super) fn validate_contract(
     let FunctionResultType::Scalar(output) = &contract.call().selected().result_type else {
         return Err(invalid("max_by/min_by requires a scalar result"));
     };
-    // Preserve the installed aggregate domain. The private original window
-    // keeps generic reader failures at their original whole-call Data boundary;
-    // neither route changes the catalogue derivation or exact result type.
-    let installed_reader_required = match domain {
-        ByPreparationDomain::InstalledAggregate => true,
-        ByPreparationDomain::OriginalWindow => false,
-    };
-    if installed_reader_required
-        && (!super::aggregate_any_value::supported(value.data_type(), work)?
-            || !super::aggregate_any_value::supported(key.data_type(), work)?)
-    {
-        return Err(invalid(&format!(
-            "{} has no installed max_by/min_by input profile for {:?}",
-            contract.call().function_id().as_str(),
-            OriginalByInputProfile([value, key])
-        )));
-    }
     if !super::aggregate_any_value::matches_nullable_source(value, output, work)?
         || !super::aggregate_any_value::matches_nullable_binary(contract.intermediate_type(), work)?
     {
@@ -414,7 +338,7 @@ pub(super) fn validate_contract(
             "max_by/min_by selected result or intermediate differs from its exact value and Binary state",
         ));
     }
-    Ok(())
+    Ok(ByArguments::new(value, key, direction))
 }
 
 #[cfg(test)]

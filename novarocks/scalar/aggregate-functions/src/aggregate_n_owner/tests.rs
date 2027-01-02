@@ -192,7 +192,7 @@ fn public_n_owner_installs_every_exact_largeint_declaration_and_phase() {
     }
 }
 #[test]
-fn public_n_owner_preserves_physical_profile_and_explicit_uuid_refusal() {
+fn public_n_owner_preserves_physical_and_uuid_declarations() {
     for name in ["min_n", "max_n"] {
         for phase in [
             AggregateKernelPhase::Single,
@@ -220,8 +220,19 @@ fn public_n_owner_preserves_physical_profile_and_explicit_uuid_refusal() {
                 ValueLogicalType::Uuid,
             )
             .unwrap();
-            assert!(
-                matches!(prepare(name, uuid, FunctionValueType::new(DataType::Int64, true), phase), Err(FunctionSpecializationFailure::Kernel(KernelFailure::InvalidProgram(d))) if d.message()==format!("builtin.aggregate/{name}/v1 has no installed min_n/max_n logical input profile for Uuid"))
+            let prepared = prepare(
+                name,
+                uuid.clone(),
+                FunctionValueType::new(DataType::Int64, true),
+                phase,
+            )
+            .unwrap();
+            let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
+                panic!("aggregate ABI")
+            };
+            assert_eq!(
+                handle.contract().final_type().value_type().child_type_at(0),
+                Some(uuid.value_type())
             );
         }
     }
@@ -409,7 +420,7 @@ fn private_dispatch_rejects_mixed_states_frames_and_emission_without_skipping_ro
         };
         let p = NKernel::Physical(Arc::new(PhysicalKernel {
             contract: Arc::clone(p.contract()),
-            keep_smallest: true,
+            order: crate::aggregate_n::top_order(p.contract(), true),
             local_stages: true,
         }));
         let l = NKernel::LargeInt(Arc::new(

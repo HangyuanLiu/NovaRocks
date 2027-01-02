@@ -168,6 +168,13 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
+fn order(ty: DataType, smallest: bool) -> RetainedOrder {
+    RetainedOrder::new(
+        &novarocks_functions::FunctionValueType::new(ty, false),
+        smallest,
+        !smallest,
+    )
+}
 fn numbers() -> Vec<TrackedAggScalarValue<TestAllocator>> {
     (0..513)
         .rev()
@@ -196,14 +203,14 @@ fn reached_comparison_scopes_keep_original_values_and_default_control_trace() {
     let mut raw_checkpoints = EvaluationCheckpoints::new(&raw);
     let mut checkpoints = EvaluationCheckpoints::new(observed.as_ref());
     left.sort_values(
-        ExtremaDirection::Minimum,
+        &order(DataType::Decimal128(38, 0), true),
         &mut NoopSortResources,
         &mut ScalarWork::new(Some(&mut raw_checkpoints)),
     )
     .unwrap();
     right
         .sort_values(
-            ExtremaDirection::Minimum,
+            &order(DataType::Decimal128(38, 0), true),
             &mut Resources {
                 trace: observed.clone(),
                 comparison_refusal: None,
@@ -248,7 +255,7 @@ fn reached_comparison_scopes_keep_original_values_and_default_control_trace() {
 }
 #[test]
 fn nan_is_disfavored_in_both_directions_under_the_comparison_scope() {
-    for direction in [ExtremaDirection::Minimum, ExtremaDirection::Maximum] {
+    for smallest in [true, false] {
         let trace = Arc::new(Trace::default());
         let mut state = state(vec![
             TrackedAggScalarValue::Float64(f64::NAN),
@@ -257,7 +264,7 @@ fn nan_is_disfavored_in_both_directions_under_the_comparison_scope() {
         let mut checkpoints = EvaluationCheckpoints::new(trace.as_ref());
         state
             .sort_values(
-                direction,
+                &order(DataType::Float64, smallest),
                 &mut Resources {
                     trace: trace.clone(),
                     comparison_refusal: None,
@@ -291,7 +298,7 @@ fn comparison_admission_refusal_preserves_every_first_cause_and_skips_later_work
         let mut checkpoints = EvaluationCheckpoints::new(trace.as_ref());
         let error = state
             .sort_values(
-                ExtremaDirection::Minimum,
+                &order(DataType::Decimal128(38, 0), true),
                 &mut Resources {
                     trace: trace.clone(),
                     comparison_refusal: Some((1, cause.clone())),
@@ -324,7 +331,7 @@ fn original_comparator_control_refusal_releases_inner_then_outer_without_footer(
         let mut checkpoints = EvaluationCheckpoints::new(trace.as_ref());
         let error = state
             .sort_values(
-                ExtremaDirection::Minimum,
+                &order(DataType::Decimal128(38, 0), true),
                 &mut Resources {
                     trace: trace.clone(),
                     comparison_refusal: None,

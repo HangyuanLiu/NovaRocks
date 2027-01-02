@@ -24,7 +24,7 @@ use arrow_array::{LargeBinaryArray, StringArray};
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
-    SemanticParameters, ValueKind, ValueLayout, ValueTypeStorageLifetime,
+    SemanticParameters, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
 use std::{alloc::Layout, ptr::NonNull, sync::Mutex, time::Duration};
 struct Compile;

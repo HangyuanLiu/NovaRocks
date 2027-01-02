@@ -115,6 +115,13 @@ impl NSortResources for Resources {
         })
     }
 }
+fn order(smallest: bool) -> RetainedOrder {
+    RetainedOrder::new(
+        &novarocks_functions::FunctionValueType::new(DataType::Decimal128(38, 0), false),
+        smallest,
+        !smallest,
+    )
+}
 fn state() -> NState<TestAllocator> {
     let mut state = NState::new(TestAllocator);
     state.init_limit_if_needed(512).unwrap();
@@ -158,7 +165,7 @@ fn n_sort_scope_covers_directional_comparisons_before_truncation() {
         state
             .push_value_with_sort_resources(
                 TrackedAggScalarValue::Decimal128(-1),
-                smallest,
+                &order(smallest),
                 &mut resources,
                 &mut ScalarWork::new(Some(&mut checkpoints)),
             )
@@ -203,13 +210,13 @@ fn n_sort_noop_and_owned_scope_preserve_original_control_trace_and_values() {
         let mut bp = EvaluationCheckpoints::new(observed.as_ref());
         a.push_value(
             TrackedAggScalarValue::Decimal128(-1),
-            smallest,
+            &order(smallest),
             &mut ScalarWork::new(Some(&mut ap)),
         )
         .unwrap();
         b.push_value_with_sort_resources(
             TrackedAggScalarValue::Decimal128(-1),
-            smallest,
+            &order(smallest),
             &mut resources,
             &mut ScalarWork::new(Some(&mut bp)),
         )
@@ -245,7 +252,7 @@ fn n_sort_before_refusal_preserves_every_cause_without_sort_or_footer() {
         let error = state
             .push_value_with_sort_resources(
                 TrackedAggScalarValue::Decimal128(-1),
-                true,
+                &order(true),
                 &mut resources,
                 &mut ScalarWork::new(None),
             )
@@ -277,7 +284,7 @@ fn n_sort_original_leading_flush_refuses_before_scope_birth() {
         let mut state = state();
         let before = values(&state);
         let error = state
-            .sort_values(ExtremaDirection::Minimum, &mut resources, &mut work)
+            .sort_values(&order(true), &mut resources, &mut work)
             .unwrap_err();
         assert_eq!(error, cause);
         assert_eq!(*trace.events.lock().unwrap(), [Event::Check(1, false)]);
@@ -292,7 +299,11 @@ fn n_sort_update_forwards_independent_value_and_limit_addresses() {
         trace: trace.clone(),
         refusal: None,
     };
-    let values = novarocks_functions::largeint::array_from_i128(&[Some(7), Some(-2)]).unwrap();
+    let values: ArrayRef = Arc::new(
+        arrow_array::Decimal128Array::from(vec![7, -2])
+            .with_precision_and_scale(38, 0)
+            .unwrap(),
+    );
     let limits: ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![2]));
     let mut state = NState::new(TestAllocator);
     state
@@ -301,7 +312,7 @@ fn n_sort_update_forwards_independent_value_and_limit_addresses() {
             1,
             &limits,
             0,
-            true,
+            &order(true),
             &mut resources,
             &mut ScalarWork::new(None),
         )
@@ -314,7 +325,7 @@ fn n_sort_update_forwards_independent_value_and_limit_addresses() {
 }
 #[test]
 fn n_sort_merge_keeps_each_decoded_push_in_sequential_scopes() {
-    let mut payload = 2u32.to_le_bytes().to_vec();
+    let mut payload = 3u32.to_le_bytes().to_vec();
     payload.extend_from_slice(&3u32.to_le_bytes());
     for value in [3i128, 1, 2] {
         payload.push(7);
@@ -331,12 +342,12 @@ fn n_sort_merge_keeps_each_decoded_push_in_sequential_scopes() {
         .merge_from_array_with_sort_resources(
             &input,
             0,
-            true,
+            &order(true),
             &mut resources,
             &mut ScalarWork::new(None),
         )
         .unwrap();
-    assert_eq!(values(&state), [1, 2]);
+    assert_eq!(values(&state), [1, 2, 3]);
     let events = trace.events.lock().unwrap();
     let lengths = [1, 2, 3];
     assert_eq!(
@@ -366,7 +377,7 @@ fn n_sort_comparator_refusal_keeps_cause_and_releases_scope_without_footer() {
         let error = state
             .push_value_with_sort_resources(
                 TrackedAggScalarValue::Decimal128(-1),
-                true,
+                &order(true),
                 &mut resources,
                 &mut ScalarWork::new(Some(&mut checkpoints)),
             )

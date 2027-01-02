@@ -21,6 +21,7 @@ use novarocks_functions::KernelFailure;
 use novarocks_functions::aggregate_scalar::{
     self as scalar, AggScalarValue, ScalarStateAllocator, ScalarWork, TrackedAggScalarValue,
 };
+use novarocks_scalar_types::ValueTypeRef;
 
 #[derive(Debug)]
 pub struct AnyValueState<A: ScalarStateAllocator> {
@@ -56,12 +57,19 @@ impl<A: ScalarStateAllocator> AnyValueState<A> {
         &mut self,
         array: &ArrayRef,
         row: usize,
+        declaration: &ValueTypeRef,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
         if self.has_value {
             return Ok(());
         }
-        let value = scalar::tracked_scalar_from_array(array, row, &self.allocator, work)?;
+        let value = scalar::tracked_scalar_from_typed_array(
+            array,
+            row,
+            Some(declaration),
+            &self.allocator,
+            work,
+        )?;
         if let Some(value) = value {
             let retained = scalar::tracked_scalar_heap_capacity(&value, work)?;
             self.has_value = true;

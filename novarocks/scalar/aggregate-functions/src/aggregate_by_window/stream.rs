@@ -144,7 +144,14 @@ pub(super) fn collect(
             return Err(internal("unlimited BY partition suspended").into());
         };
         let checked = state.checked.as_ref().expect("completed BY frame");
-        values.push_original_read(&checked.values, 0, checked.resources, work)?;
+        values.push_original_read(
+            &checked.values,
+            0,
+            state.owner.contract.result_type(),
+            &state.allocator,
+            checked.resources,
+            work,
+        )?;
     }
     Ok((state.allocator, state.slot.expect("prepared BY diagnostic")))
 }
