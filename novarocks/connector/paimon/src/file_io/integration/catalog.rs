@@ -154,6 +154,10 @@ async fn managed_catalog_rebinds_an_empty_or_renamed_statement_input_without_io(
         },
         installation: Some(installation(&endpoint, false)),
     };
+    assert_eq!(
+        catalog.connector_metadata_cpu_author(),
+        Some((catalog.key.clone(), std::any::TypeId::of::<Catalog>()))
+    );
     let stage = AtomicUsize::new(0);
     let count = AtomicUsize::new(0);
     let server = async {
